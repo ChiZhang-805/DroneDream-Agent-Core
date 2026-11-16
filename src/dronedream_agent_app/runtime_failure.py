@@ -2,8 +2,40 @@
 
 from pathlib import Path
 
-from dronedream_agent_core.plugin_files import read_plugin_file
+from dronedream_agent_core.plugin_files import check_plain_plugin_path, read_plugin_file
 from dronedream_plugin_sdk.protocol import decode_json
+
+
+def qualification_worker_failure(run_dir: Path) -> str | None:
+    """Recognize a repeatedly failing legacy Gazebo mesh loader in this run."""
+    log = run_dir / "depth-safety-worker.log"
+    try:
+        recovery = decode_json(
+            read_plugin_file(run_dir / "depth-safety-worker-recovery.json", limit=4096),
+            limit=4096,
+        )
+        if not isinstance(recovery, dict) or recovery.get("outcome") != "restarted":
+            return None
+        count = recovery.get("restart_count")
+        if type(count) is not int or count < 2:
+            return None
+        check_plain_plugin_path(log)
+        with log.open("rb") as stream:
+            end = stream.seek(0, 2)
+            stream.seek(max(0, end - 16384))
+            tail = stream.read(16384)
+    except (OSError, ValueError):
+        return None
+    traces = tail.rsplit(b"Traceback (most recent call last):", 2)[1:]
+    if len(traces) == 2 and all(
+        b'optical_map.py", line ' in trace
+        and b"in _resource" in trace
+        and b"limit=8 * 1024 * 1024" in trace
+        and trace.rstrip().endswith(b"ValueError: PLUGIN_FILE_TOO_LARGE_OR_INVALID")
+        for trace in traces
+    ):
+        return "ASSET_QUALIFICATION_MAP_RESOURCE_REJECTED"
+    return None
 
 
 # 功能：

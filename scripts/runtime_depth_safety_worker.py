@@ -54,6 +54,7 @@ from dronedream_agent_core.gazebo_adapter import (
     _resolve_controlled_vehicle_pose,
 )
 from dronedream_agent_core.gazebo_subscriptions import GazeboSubscriptions
+from dronedream_agent_core.gazebo_terrain_optics import compile_gazebo_surfaces
 from dronedream_agent_core.hashing import sha256_json
 from dronedream_agent_core.hybrid_control import BoundedHybridArbiter, require_hybrid_provider
 from dronedream_agent_core.known_map_planner import KnownMapMetricPlanner, MetricPlannerPolicy
@@ -86,7 +87,6 @@ from dronedream_agent_core.native_state_stream import NativeStateSampler
 from dronedream_agent_core.navigation_context import build_navigation_context
 from dronedream_agent_core.navigation_snapshot import NavigationSnapshotRequest
 from dronedream_agent_core.occupancy_collision import fully_contained_box_mask
-from dronedream_agent_core.optical_map import compile_optical_map
 from dronedream_agent_core.payload_collection_contract import payload_collection_mode
 from dronedream_agent_core.perception_health_channel import PerceptionHealthPublisher
 from dronedream_agent_core.perception_runtime import (
@@ -1923,7 +1923,7 @@ def _load_worker_static_surfaces(
     *, world_path: Path, expected_world_sha256: str, semantic: dict[str, Any],
 ) -> tuple[MapSurfaceIndex, dict[str, Any]]:
     """Bind motion classification to the same rendered surfaces, never exclusion volumes."""
-    index, _, receipt = compile_optical_map(
+    index, receipt = compile_gazebo_surfaces(
         world_path, expected_world_sha256=expected_world_sha256)
     canopy = semantic.get("canopy_collision_meshes", [])
     bundles = [canopy] if isinstance(canopy, dict) else canopy

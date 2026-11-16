@@ -77,7 +77,7 @@ from .runtime_control_records import (
     read_control_record,
     read_takeover_evidence,
 )
-from .runtime_failure import executor_failure_detail
+from .runtime_failure import executor_failure_detail, qualification_worker_failure
 from .runtime_launch_settings import bounded_integer, packaged_executor, positive_seconds
 from .runtime_resource_manifest import verify_runtime_resource_manifest
 from .storage import AppStore
@@ -923,17 +923,29 @@ class RuntimeManager:
                     raise RuntimeBridgeError("ASSET_QUALIFICATION_CANCELLED")
                 process.stdin.write(script)
                 process.stdin.close()
-                try:
-                    return_code = process.wait(timeout=timeout_seconds)
-                    process_reaped = True
-                except subprocess.TimeoutExpired as error:
-                    self.cancel_asset_pair_qualification(job_id)
+                remaining = timeout_seconds
+                deadline = time.monotonic() + timeout_seconds
+                while True:
+                    interval = min(15, remaining)
                     try:
-                        process.wait(timeout=15)
+                        return_code = process.wait(timeout=interval)
                         process_reaped = True
-                    except subprocess.TimeoutExpired:
-                        pass
-                    raise RuntimeBridgeError("ASSET_QUALIFICATION_RUNTIME_TIMEOUT") from error
+                        break
+                    except subprocess.TimeoutExpired as error:
+                        remaining = min(remaining - interval, deadline - time.monotonic())
+                        failure = qualification_worker_failure(run_dir)
+                        if failure is None and remaining > 0:
+                            continue
+                        failure = failure or "ASSET_QUALIFICATION_RUNTIME_TIMEOUT"
+                        self._request_runtime_abort(
+                            run_dir, reason=failure, source=f"desktop:asset-qualification:{job_id}"
+                        )
+                        try:
+                            process.wait(timeout=15)
+                            process_reaped = True
+                        except subprocess.TimeoutExpired:
+                            pass
+                        raise RuntimeBridgeError(failure) from error
             except BaseException:
                 if not process_reaped:
                     try:
@@ -952,7 +964,9 @@ class RuntimeManager:
                         self._active_asset_qualification_runs.pop(job_id, None)
         evidence_path = run_dir / "mission_evidence.json"
         if return_code != 0:
-            raise RuntimeBridgeError("ASSET_QUALIFICATION_RUNTIME_FAILED")
+            raise RuntimeBridgeError(
+                qualification_worker_failure(run_dir) or "ASSET_QUALIFICATION_RUNTIME_FAILED"
+            )
         if not evidence_path.is_file():
             raise RuntimeBridgeError("ASSET_QUALIFICATION_EVIDENCE_MISSING")
         try:

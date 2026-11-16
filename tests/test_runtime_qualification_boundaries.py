@@ -263,6 +263,53 @@ class _StubbornProcess(_FakeProcess):
         self.killed = True
 
 
+@pytest.mark.parametrize(
+    ("restarts", "exceptions", "expected"),
+    [
+        (3, ["PLUGIN_FILE_TOO_LARGE_OR_INVALID"] * 2, "ASSET_QUALIFICATION_MAP_RESOURCE_REJECTED"),
+        (1, ["PLUGIN_FILE_TOO_LARGE_OR_INVALID"] * 2, "ASSET_QUALIFICATION_RUNTIME_TIMEOUT"),
+        (3, ["ANOTHER_ERROR", "PLUGIN_FILE_TOO_LARGE_OR_INVALID"],
+         "ASSET_QUALIFICATION_RUNTIME_TIMEOUT"),
+    ],
+)
+def test_qualification_identifies_repeated_legacy_mesh_rejection(
+    tmp_path, monkeypatch, restarts, exceptions, expected
+):
+    manager, prepared, evidence = _bridge_fixture(tmp_path, monkeypatch)
+    evidence.mkdir()
+    (evidence / "depth-safety-worker-recovery.json").write_text(
+        json.dumps({"outcome": "restarted", "restart_count": restarts})
+    )
+    trace = (
+        "Traceback (most recent call last):\n"
+        '  File "optical_map.py", line 249, in _resource\n'
+        "    data = read_plugin_file(root / relative, limit=8 * 1024 * 1024)\n"
+        "ValueError: {}\n"
+    )
+    (evidence / "depth-safety-worker.log").write_text("".join(trace.format(e) for e in exceptions))
+    process = _StubbornProcess(evidence)
+    waits = []
+    original_wait = process.wait
+
+    def wait(timeout):
+        waits.append(timeout)
+        return original_wait(timeout)
+
+    monkeypatch.setattr(process, "wait", wait)
+    monkeypatch.setattr(bridge.subprocess, "Popen", lambda *args, **kwargs: process)
+    with pytest.raises(bridge.RuntimeBridgeError, match=expected):
+        manager.run_asset_pair_qualification(
+            job_id="asset-qualification-job-" + "e" * 24,
+            work_root=prepared,
+            run_dir=evidence,
+            timeout_seconds=60,
+        )
+    abort = json.loads((evidence / "live_abort.request.json").read_bytes())
+    assert abort["reason"] == expected
+    assert len(waits) == (4 if expected.endswith("MAP_RESOURCE_REJECTED") else 7)
+    assert process.killed and process.reaped
+
+
 # 功能：
 #   验证进程登记后的取消读取异常、脚本写入异常和运行超时都执行终止与回收。
 # 输入：
