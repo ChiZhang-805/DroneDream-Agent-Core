@@ -434,7 +434,7 @@ try {
     # restores the full config and verifies both real sidecars are present.
     $env:__TAURI_BUNDLE_TYPE = "nsis"
     $env:TAURI_CONFIG = '{"bundle":{"externalBin":[]}}'
-    & cargo.exe build --release --manifest-path $tauriManifest --bin dronedream-plugin-isolator
+    & cargo.exe build --locked --release --manifest-path $tauriManifest --bin dronedream-plugin-isolator
     if ($LASTEXITCODE -ne 0) { throw "AppContainer plugin isolator build failed" }
 } finally {
     if ($null -eq $previousTauriBundleType) {

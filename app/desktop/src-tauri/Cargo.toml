@@ -7,6 +7,11 @@ edition = "2021"
 license = "MIT"
 default-run = "dronedream-agent-desktop"
 
+[[bin]]
+# Keep the installed sidecar contract independent of the short source filename.
+name = "dronedream-plugin-isolator"
+path = "src/bin/isolator.rs"
+
 [lib]
 name = "dronedream_agent_desktop_lib"
 crate-type = ["rlib"]
