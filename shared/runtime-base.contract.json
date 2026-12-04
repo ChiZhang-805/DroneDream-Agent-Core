@@ -1,46 +1,71 @@
 {
   "schema_version": "dronedream.autonomy.shared-runtime-base.v1",
   "source_repository": "https://github.com/ChiZhang-805/DroneDream.git",
-  "source_commit": "4ba395c496d2f9c431333d83dade1e5d0d1d5754",
+  "source_commit": "21d8ff4212058397d1f554f28d87282c243db0e3",
   "submodule_path": "shared/dronedream-runtime-source",
   "runtime_product_id": "DroneDreamRuntime",
-  "release_manifest_url": "https://github.com/ChiZhang-805/DroneDream/releases/download/runtime-v0.1.0-beta.2/runtime-release.json",
+  "release_manifest_url": "https://github.com/ChiZhang-805/DroneDream/releases/download/runtime-v0.1.3-beta.1/runtime-release.json",
   "trusted_key_id": "ed25519:7839a33eb8451e26c0e03ec65857e0caef7af8df70e9ddde3430a681b3f0d8c1",
   "source_files": [
     {
-      "path": "desktop/src-tauri/src/installer_handoff.rs",
-      "sha256": "cee0a2cd6bbf889ed07951cfc640e52cb70dee91239237b77c5cec897e2e1663",
-      "bytes": 82283
+      "path": "apps/desktop/src/src/installer_handoff.rs",
+      "sha256": "a2a00ec7d52c899c9b92298288c95b8e028b04ea0c48de2683acfd7a4f829c79",
+      "bytes": 84078
     },
     {
-      "path": "desktop/src-tauri/src/process.rs",
-      "sha256": "9a43eec1b7cc39a1b921b55ef3a2332a651d7f142194190ba00ab65074b91c3d",
-      "bytes": 15918
+      "path": "apps/desktop/src/src/process.rs",
+      "sha256": "94c70a29e2ac2f9a236b4a9de956c5e7ee7d0c88fb04a1023feaa55f1066541c",
+      "bytes": 19219
     },
     {
-      "path": "desktop/src-tauri/src/runtime.rs",
-      "sha256": "dae6aa12d514930eb28552c1e822203147a383ea25d681bbf5bc3a7759c995e7",
-      "bytes": 123353
+      "path": "apps/desktop/src/src/runtime.rs",
+      "sha256": "ba73243f0db3db899aa8ad748472ac4fee0796bbd241cfe5d2b961cb40f14b79",
+      "bytes": 130527
     },
     {
-      "path": "desktop/src-tauri/src/runtime_cache.rs",
-      "sha256": "114da497c50ff4e4fc24500f315f44f4b66c35793773685ecd7b951de41cf6ae",
-      "bytes": 22366
+      "path": "apps/desktop/src/src/runtime_cache.rs",
+      "sha256": "62bb4869f58076b52e016784111a947b036d76792d30d56c6cae21a058da896b",
+      "bytes": 29331
     },
     {
-      "path": "desktop/src-tauri/src/runtime_installer.rs",
-      "sha256": "f5bb7f4cdcc65e8bdca7dcd80f75adb62810b3a2642520554bc337ae9206e97d",
-      "bytes": 286675
+      "path": "apps/desktop/src/src/runtime_installer.rs",
+      "sha256": "7274ff5417a24f52a1577efa3a4c6ae84b7bc98d828c0d49fe37f691e4c9f386",
+      "bytes": 311423
     },
     {
-      "path": "desktop/src-tauri/src/runtime_keepalive.rs",
-      "sha256": "799ffe8daa38165c31672858b2cbe37a92c4f1b313d5238716c2fce56cde02f5",
-      "bytes": 8676
+      "path": "apps/desktop/src/src/runtime_keepalive.rs",
+      "sha256": "cd0db9dcfd1e97a8047a85e0a3d9ec2802e026c5da8fffbf8223924ce285384d",
+      "bytes": 10597
     },
     {
-      "path": "runtime/release-public-keys.json",
+      "path": "runtime/installer/release-keys.json",
       "sha256": "28dea530d781d89329cb22426c8f2e75efa88ab23f4803be0391dfe6a6148ff4",
       "bytes": 245
+    },
+    {
+      "path": "runtime/scripts/restore-state.py",
+      "sha256": "5b0c1eaa91ab7c936c60119ac3972271d0a8477daa375a0e9a73b1dfbc40a5c6",
+      "bytes": 4183
+    },
+    {
+      "path": "runtime/tests/fixtures/jcs-release-vector.input.json",
+      "sha256": "b307fc70eddcee6d74c7c1a52a09cd94c3ab05aeea76b10b3bcc83752dd50cef",
+      "bytes": 193
+    },
+    {
+      "path": "runtime/tests/fixtures/runtime-release.json",
+      "sha256": "244475ddb22217c9400c2bb3ef27fb4105a4121f1fa09267b36c04e827865d34",
+      "bytes": 2204
+    },
+    {
+      "path": "runtime/tests/fixtures/runtime-release.json.sig",
+      "sha256": "8552946e371b13fdba3942c632158a6c2a2d24dcf99fb4a21dff4aa31f558076",
+      "bytes": 311
+    },
+    {
+      "path": "apps/web/.env.production",
+      "sha256": "933a0dc34396e14ebf1aef36cf4d15164ee2a21e99f0347bb80ce9a7362893ee",
+      "bytes": 282
     }
   ]
 }

@@ -41,14 +41,15 @@ def main() -> int:
     verified_bytes = 0
     for entry in contract["source_files"]:
         path = submodule / str(entry["path"])
-        payload = path.read_bytes()
+        # These are text inputs; bind Git LF bytes across Windows checkout policies.
+        payload = path.read_bytes().replace(b"\r\n", b"\n")
         if len(payload) != int(entry["bytes"]):
             raise RuntimeError(f"Runtime Base source size drifted: {entry['path']}")
         if hashlib.sha256(payload).hexdigest() != entry["sha256"]:
             raise RuntimeError(f"Runtime Base source hash drifted: {entry['path']}")
         verified_bytes += len(payload)
 
-    keyring_path = submodule / "runtime" / "release-public-keys.json"
+    keyring_path = submodule / "runtime" / "installer" / "release-keys.json"
     keyring = json.loads(keyring_path.read_text(encoding="utf-8"))
     matching_keys = [
         key

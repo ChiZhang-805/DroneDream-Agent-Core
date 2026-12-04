@@ -327,7 +327,14 @@ def test_shared_runtime_submodule_cannot_supply_agent_flight_code() -> None:
 
     assert selected_paths
     assert all(
-        path.startswith("desktop/src-tauri/src/") or path == "runtime/release-public-keys.json"
+        path.startswith("apps/desktop/src/src/") or path in {
+            "runtime/installer/release-keys.json",
+            "runtime/scripts/restore-state.py",
+            "runtime/tests/fixtures/jcs-release-vector.input.json",
+            "runtime/tests/fixtures/runtime-release.json",
+            "runtime/tests/fixtures/runtime-release.json.sig",
+            "apps/web/.env.production",
+        }
         for path in selected_paths
     )
     assert all("executor" not in path and "simulator" not in path for path in selected_paths)

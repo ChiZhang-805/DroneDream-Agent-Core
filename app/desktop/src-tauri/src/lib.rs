@@ -1,23 +1,16 @@
 mod browser_auth;
-#[path = "../../../../shared/dronedream-runtime-source/desktop/src-tauri/src/installer_handoff.rs"]
+#[path = "../../../../shared/dronedream-runtime-source/apps/desktop/src/src/installer_handoff.rs"]
 mod installer_handoff;
-#[path = "../../../../shared/dronedream-runtime-source/desktop/src-tauri/src/process.rs"]
+#[path = "../../../../shared/dronedream-runtime-source/apps/desktop/src/src/process.rs"]
 mod process;
-#[path = "../../../../shared/dronedream-runtime-source/desktop/src-tauri/src/runtime.rs"]
+#[path = "../../../../shared/dronedream-runtime-source/apps/desktop/src/src/runtime.rs"]
 mod runtime;
-#[path = "../../../../shared/dronedream-runtime-source/desktop/src-tauri/src/runtime_cache.rs"]
+#[path = "../../../../shared/dronedream-runtime-source/apps/desktop/src/src/runtime_cache.rs"]
 mod runtime_cache;
-#[path = "../../../../shared/dronedream-runtime-source/desktop/src-tauri/src/runtime_installer.rs"]
+#[path = "../../../../shared/dronedream-runtime-source/apps/desktop/src/src/runtime_installer.rs"]
 mod runtime_installer;
-#[path = "../../../../shared/dronedream-runtime-source/desktop/src-tauri/src/runtime_keepalive.rs"]
+#[path = "../../../../shared/dronedream-runtime-source/apps/desktop/src/src/runtime_keepalive.rs"]
 mod runtime_keepalive;
-
-#[cfg(test)]
-mod desktop_api_bridge {
-    pub(crate) fn verify_live_anonymous_session_contract_for_test() -> Result<(), String> {
-        Ok(())
-    }
-}
 
 pub(crate) const MINIMUM_WINDOWS_BUILD: u32 = 19041;
 
