@@ -25,6 +25,6 @@ normal application build.
 
 The shared Runtime module owns WSL commands, Windows path conversion and the
 idle guard used before upgrades. Engine Pack activation calls those same guards.
-The contract also binds compiled restore scripts and test inputs. The product's
+The contract also binds compiled restore scripts, the legacy idle check and test inputs. The product's
 signed API session check belongs to its API bridge; the Core shell does not
 replace that check with a successful stub.

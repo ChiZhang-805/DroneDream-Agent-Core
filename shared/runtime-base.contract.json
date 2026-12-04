@@ -1,7 +1,7 @@
 {
   "schema_version": "dronedream.autonomy.shared-runtime-base.v1",
   "source_repository": "https://github.com/ChiZhang-805/DroneDream.git",
-  "source_commit": "21d8ff4212058397d1f554f28d87282c243db0e3",
+  "source_commit": "04b1ed5ad2f3489c25392912dfee8e3ac994da89",
   "submodule_path": "shared/dronedream-runtime-source",
   "runtime_product_id": "DroneDreamRuntime",
   "release_manifest_url": "https://github.com/ChiZhang-805/DroneDream/releases/download/runtime-v0.1.3-beta.1/runtime-release.json",
@@ -19,8 +19,8 @@
     },
     {
       "path": "apps/desktop/src/src/runtime.rs",
-      "sha256": "ba73243f0db3db899aa8ad748472ac4fee0796bbd241cfe5d2b961cb40f14b79",
-      "bytes": 130527
+      "sha256": "51b99a3bc0130f917f75249b6212ce7130588f4fb123e41cb5e0c751f2bb0be8",
+      "bytes": 131842
     },
     {
       "path": "apps/desktop/src/src/runtime_cache.rs",
@@ -29,8 +29,8 @@
     },
     {
       "path": "apps/desktop/src/src/runtime_installer.rs",
-      "sha256": "7274ff5417a24f52a1577efa3a4c6ae84b7bc98d828c0d49fe37f691e4c9f386",
-      "bytes": 311423
+      "sha256": "440b86f5c1898d47e5ab181d20eff4d73859b69a51070854066da0bfe39ae00f",
+      "bytes": 313660
     },
     {
       "path": "apps/desktop/src/src/runtime_keepalive.rs",
@@ -66,6 +66,11 @@
       "path": "apps/web/.env.production",
       "sha256": "933a0dc34396e14ebf1aef36cf4d15164ee2a21e99f0347bb80ce9a7362893ee",
       "bytes": 282
+    },
+    {
+      "path": "runtime/scripts/engine-manager.py",
+      "bytes": 23371,
+      "sha256": "d61531fe200d4df3a09f210d167f9d21b1a14e4726ffb3a59cc201e0b6438660"
     }
   ]
 }
