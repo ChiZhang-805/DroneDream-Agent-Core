@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 from datetime import UTC, datetime
+from functools import wraps
 from pathlib import Path
 
 from .collision import build_tracking_corridor_budget
@@ -29,6 +30,7 @@ from .contracts import (
     RuntimeTrackRequest,
     RuntimeUserMessage,
     TaskGraph,
+    TaskNode,
     Vector3,
     VehicleAsset,
 )
@@ -51,6 +53,31 @@ from .tools import ToolExecutionError, ToolReceipt, ToolRegistry
 class RuntimeReplanError(RuntimeError):
     """No safe, fully bound replacement route could be produced."""
 
+    def __init__(
+        self, message: str, *, tool_receipt: ToolReceipt | None = None,
+        tool_receipts: list[ToolReceipt] | None = None,
+    ):
+        super().__init__(message)
+        self.tool_receipts = list(tool_receipts or ([] if tool_receipt is None else [tool_receipt]))
+        self.tool_receipt = tool_receipt or (self.tool_receipts[-1] if self.tool_receipts else None)
+
+
+def _replan_error_boundary(builder):
+    """Keep a rejected planner result inside the existing recoverable amendment flow."""
+    @wraps(builder)
+    def build(*args, **kwargs):
+        try:
+            return builder(*args, **kwargs)
+        except ToolExecutionError as error:
+            issue = error.receipt.issue_codes[0] if error.receipt.issue_codes else "UNKNOWN"
+            raise RuntimeReplanError(
+                f"RUNTIME_REPLAN_TOOL_FAILED:{error.receipt.tool_id}:{issue}",
+                tool_receipt=error.receipt,
+            ) from error
+        except ValueError as error:
+            raise RuntimeReplanError(f"RUNTIME_REPLAN_DATA_INVALID:{error}") from error
+    return build
+
 
 # 功能：
 #   为目的地寻找可触发检查点的实际重合航点，不能把任意远处的最近点当成已到目的地。
@@ -70,12 +97,13 @@ def _target_checkpoint_index(track: Px4Track, target: Vector3) -> int:
 
 
 # 功能：
-#   1. 保留未完成动作，重绑改令涉及的任务目标、检查点与外设请求。
+#   1. 重绑未完成动作；提前返航撤销业务动作，同时保留已挂载载荷的物理安全检查。
 #   2. 分配新动作标识并记录被取代标识；不将生成制品视为执行完成。
 # 输入：
 #   task_graph：改令前活动任务图，独立路线构建时可为空。
 #   prior_actions：活动动作合同，须与任务图同时存在或同时为空。
 #   completed_step_ids：已有成功证据的动作标识。
+#   completed_task_ids：跨已采纳修订、仍有效的完成任务标识，防止后续改令覆盖历史。
 #   replacement_sequence：本次替换序号。
 #   graph：当前地图节点位置。
 #   track：替换后轨迹。
@@ -99,6 +127,7 @@ def _revised_execution_artifacts(
     prior_target_node: str,
     prior_return_node: str,
     amendment_action: str,
+    completed_task_ids: set[str] | None = None,
 ) -> tuple[
     TaskGraph | None,
     RuntimeCheckpointContract | None,
@@ -128,22 +157,59 @@ def _revised_execution_artifacts(
     remaining = [
         step for step in prior_actions.steps if step.step_id not in completed_step_ids
     ]
+    superseded_steps = list(remaining)
+    completed_tasks = set(completed_task_ids or ()) | {
+        step.task_id for step in prior_actions.steps if step.step_id in completed_step_ids
+    }
+    return_only = amendment_action == "return_home"
+    if return_only:
+        from .runtime_actions import _ancestors
+
+        pending_pickups = {step.task_id for step in remaining
+                           if step.driver == "gazebo-payload"
+                           and (step.parameters.get("operation") == "attach"
+                                or step.action == "pickup")}
+        # A prior revision can have removed the already completed attachment step.
+        # Keep its physical guards; only retire guards of a pickup being cancelled.
+        # The guards themselves still require live attached/stable payload evidence.
+        remaining = [step for step in remaining
+                     if step.driver == "payload-transition"
+                     and step.parameters.get("operation") in {
+                         "confirm-custody", "postattach-stability"}
+                     and not (_ancestors(task_graph, step.task_id) & pending_pickups)]
 
     node_targets: dict[str, str] = {}
-    if amendment_action in {"replan", "redirect", "return_home", "follow_target"}:
+    if amendment_action in {"replan", "redirect", "follow_target"}:
         node_targets[prior_target_node] = target_node
     if amendment_action == "set_return_point":
         node_targets[prior_return_node] = return_node
+    nodes = [
+        task.model_copy(update={"target_node": (
+            task.target_node if task.task_id in completed_tasks or task.action == "takeoff"
+            else node_targets.get(task.target_node, task.target_node))}, deep=True)
+        for task in task_graph.nodes
+    ]
+    if return_only:
+        retained = completed_tasks | {step.task_id for step in remaining}
+        nodes = [node for node in nodes
+                 if node.task_id in retained or node.action in {"takeoff", "return", "land"}]
+        for node in nodes:
+            if node.task_id not in completed_tasks and node.action in {"return", "land"}:
+                node.target_node = return_node
+        if not any(node.action == "return" for node in nodes):
+            nodes.append(TaskNode(
+                task_id=f"runtime-return-{replacement_sequence}", action="return",
+                target_node=return_node, success_evidence=["return point reached"],
+                fallback="land",
+            ))
+        retained_ids = {node.task_id for node in nodes}
+        for node in nodes:
+            node.depends_on = [identifier for identifier in node.depends_on
+                               if identifier in retained_ids]
     revised_graph = TaskGraph.model_validate(
         {
             **task_graph.model_dump(mode="json"),
-            "nodes": [
-                {
-                    **task.model_dump(mode="json"),
-                    "target_node": node_targets.get(task.target_node, task.target_node),
-                }
-                for task in task_graph.nodes
-            ],
+            "nodes": [node.model_dump(mode="json") for node in nodes],
             "revision": task_graph.revision + 1,
         }
     )
@@ -151,7 +217,7 @@ def _revised_execution_artifacts(
     graph_nodes = {node.node_id: node.position_m for node in graph.nodes}
     checkpoint_by_target: dict[str, RuntimeCheckpoint] = {}
     for step in remaining:
-        if step.trigger != "checkpoint":
+        if return_only or step.trigger != "checkpoint":
             continue
         revised_target = node_targets.get(step.target_node, step.target_node)
         if revised_target in checkpoint_by_target:
@@ -176,6 +242,7 @@ def _revised_execution_artifacts(
                 item
                 for item in revised_graph.nodes
                 if item.target_node == target_node
+                and (not return_only or item.action == "return")
             ),
             revised_graph.nodes[-1],
         )
@@ -206,6 +273,12 @@ def _revised_execution_artifacts(
         if task is None:
             raise RuntimeReplanError(f"RUNTIME_REPLAN_ACTION_TASK_UNKNOWN:{step.task_id}")
         parameters = dict(step.parameters)
+        if step.driver == "mavsdk-camera" and "observation" in parameters:
+            from .observation import ObservationRequirement
+
+            parameters["observation"] = ObservationRequirement.model_validate(
+                parameters["observation"]
+            ).for_target(revised_target, graph).model_dump(mode="json")
         if step.driver == "ros2-service" and isinstance(parameters.get("request"), dict):
             parameters["request"] = {
                 **parameters["request"],
@@ -223,11 +296,12 @@ def _revised_execution_artifacts(
                     "step_id": f"action-{index:03d}",
                     "target_node": revised_target,
                     "trigger": (
-                        "checkpoint" if step.trigger == "checkpoint" else "post-replan"
+                        "checkpoint" if step.trigger == "checkpoint" and not return_only
+                        else "post-replan"
                     ),
                     "checkpoint_id": (
                         None
-                        if step.trigger != "checkpoint"
+                        if step.trigger != "checkpoint" or return_only
                         else checkpoint_by_target[revised_target].checkpoint_id
                     ),
                     "parameters": parameters,
@@ -246,7 +320,7 @@ def _revised_execution_artifacts(
         revised_graph,
         checkpoints,
         revised_actions,
-        [step.step_id for step in remaining],
+        [step.step_id for step in superseded_steps],
     )
     return artifacts
 
@@ -258,6 +332,7 @@ def _revised_execution_artifacts(
 #   task_graph：当前活动任务图。
 #   prior_actions：当前活动动作合同。
 #   completed_step_ids：已完成动作标识，无记录时为空。
+#   completed_task_ids：跨已采纳修订仍有效的完成任务标识。
 #   graph：当前地图。
 #   prior_target_node：改令前目标。
 #   prior_return_node：改令前返回点。
@@ -272,11 +347,13 @@ def _bind_execution_revision(
     graph: MapAsset,
     prior_target_node: str,
     prior_return_node: str,
+    completed_task_ids: set[str] | None = None,
 ) -> RuntimeReplacementTrack:
     revised_graph, checkpoints, actions, superseded = _revised_execution_artifacts(
         task_graph=task_graph,
         prior_actions=prior_actions,
         completed_step_ids=set(completed_step_ids or set()),
+        completed_task_ids=completed_task_ids,
         replacement_sequence=replacement.replacement_sequence,
         graph=graph,
         track=replacement.track,
@@ -319,19 +396,16 @@ def _bind_execution_revision(
 #   target_node：唯一解析得到的图节点标识。
 def _resolve_target(entity: str, catalog: MapCatalog, graph: MapAsset) -> str:
     node_ids = {node.node_id for node in graph.nodes}
+    normalized = entity.casefold().strip()
+    if normalized in node_ids:
+        return normalized
     if entity in node_ids:
         target_node = entity
         return target_node
-    direct = graph.named_entities.get(entity)
-    if direct is not None:
-        if direct not in node_ids:
-            raise RuntimeReplanError(f"RUNTIME_TARGET_UNRESOLVED:{entity}")
-        target_node = direct
-        return target_node
-    normalized = entity.casefold().strip()
     if not normalized:
         raise RuntimeReplanError("RUNTIME_TARGET_UNRESOLVED:empty")
-    exact_matches: set[str] = set()
+    exact_matches = {identifier for name, identifier in graph.named_entities.items()
+                     if name.casefold().strip() == normalized and identifier in node_ids}
     partial_matches: set[str] = set()
     for item in catalog.entities:
         candidates = {
@@ -418,7 +492,7 @@ def _call_runtime_route(
         receipt.issue_codes[0] if receipt.issue_codes else receipt.outcome
         for receipt in receipts
     )
-    raise RuntimeReplanError(f"RUNTIME_ROUTE_PLANNERS_FAILED:{issues}")
+    raise RuntimeReplanError(f"RUNTIME_ROUTE_PLANNERS_FAILED:{issues}", tool_receipts=receipts)
 
 
 # 功能：
@@ -569,7 +643,7 @@ def _replacement_geometry_gates(
             sha256_json(track.coordinate_contract) == sha256_json(prior_track.coordinate_contract)
         ),
         "replacement_hold_settings_preserved": (
-            track.stop_at_waypoints is True
+            track.stop_at_waypoints == prior_track.stop_at_waypoints
             and all(getattr(track, field) == getattr(prior_track, field) for field in settings)
         ),
         "replacement_speed_within_vehicle_envelope": all(
@@ -710,9 +784,11 @@ def _replacement_route(
 #   active_task_graph：当前活动任务图。
 #   active_runtime_actions：当前动作合同。
 #   completed_runtime_action_step_ids：已有成功证据的动作标识。
+#   completed_runtime_action_task_ids：经回执验证的历史完成任务标识。
 #   plugin_snapshot：任务冻结的插件快照，独立构建未提供时才发现本地插件。
 # 输出：
 #   bound_replacement：通过门控且绑定执行修订的替换轨迹。
+@_replan_error_boundary
 def build_runtime_replacement(
     *,
     message: RuntimeUserMessage,
@@ -733,6 +809,7 @@ def build_runtime_replacement(
     active_task_graph: TaskGraph | None = None,
     active_runtime_actions: RuntimeActionExecutionContract | None = None,
     completed_runtime_action_step_ids: set[str] | None = None,
+    completed_runtime_action_task_ids: set[str] | None = None,
     plugin_snapshot: PluginSnapshot | None = None,
 ) -> RuntimeReplacementTrack:
     _validate_replan_input_binding(
@@ -750,8 +827,12 @@ def build_runtime_replacement(
         target_node = return_node
     elif target_entity:
         target_node = _resolve_target(target_entity, catalog, graph)
+    elif amendment_action == "replan" and active_target_node:
+        target_node = _resolve_target(active_target_node, catalog, graph)
     else:
         raise RuntimeReplanError("RUNTIME_REPLAN_TARGET_REQUIRED")
+    if amendment_action == "return_home":
+        return_node = target_node
     requested_return_node: str | None = None
     if decision.classification.requested_action == "set_return_point":
         requested_return_node = target_node
@@ -766,6 +847,12 @@ def build_runtime_replacement(
             index for index, point in enumerate(prior_track.points) if point.phase == "pickup"
         ]
         target_already_reached = bool(pickup_indices and next_index > pickup_indices[0])
+        if active_runtime_actions is not None and any(
+            step.target_node == active_target_node
+            and step.step_id not in (completed_runtime_action_step_ids or set())
+            for step in active_runtime_actions.steps
+        ):
+            target_already_reached = False
         target_node = (
             requested_return_node
             if target_already_reached
@@ -828,7 +915,8 @@ def build_runtime_replacement(
     except ToolExecutionError as error:
         issue = error.receipt.issue_codes[0] if error.receipt.issue_codes else "UNKNOWN"
         raise RuntimeReplanError(
-            f"RUNTIME_REPLAN_TOOL_FAILED:{error.receipt.tool_id}:{issue}"
+            f"RUNTIME_REPLAN_TOOL_FAILED:{error.receipt.tool_id}:{issue}",
+            tool_receipt=error.receipt,
         ) from error
     track = Px4Track.model_validate(track_value)
     receipts.extend([clearance_receipt, track_receipt])
@@ -926,6 +1014,7 @@ def build_runtime_replacement(
         task_graph=active_task_graph,
         prior_actions=active_runtime_actions,
         completed_step_ids=completed_runtime_action_step_ids,
+        completed_task_ids=completed_runtime_action_task_ids,
         graph=graph,
         prior_target_node=active_target_node or target_node,
         prior_return_node=prior_return_node,
@@ -954,9 +1043,11 @@ def build_runtime_replacement(
 #   active_task_graph：活动任务图。
 #   active_runtime_actions：活动动作合同。
 #   completed_runtime_action_step_ids：已完成动作标识。
+#   completed_runtime_action_task_ids：经回执验证的历史完成任务标识。
 #   plugin_snapshot：任务冻结插件快照，独立构建时可不提供。
 # 输出：
 #   bound_replacement：带速度上限和完整绑定的替换轨迹。
+@_replan_error_boundary
 def build_runtime_speed_replacement(
     *,
     message: RuntimeUserMessage,
@@ -977,6 +1068,7 @@ def build_runtime_speed_replacement(
     active_task_graph: TaskGraph | None = None,
     active_runtime_actions: RuntimeActionExecutionContract | None = None,
     completed_runtime_action_step_ids: set[str] | None = None,
+    completed_runtime_action_task_ids: set[str] | None = None,
     plugin_snapshot: PluginSnapshot | None = None,
 ) -> RuntimeReplacementTrack:
     _validate_replan_input_binding(
@@ -1052,16 +1144,24 @@ def build_runtime_speed_replacement(
         ),
     )
     exported = Px4Track.model_validate(track_value)
-    track = exported.model_copy(
-        update={
-            "points": [
-                point.model_copy(
-                    update={"speed_limit_mps": min(point.speed_limit_mps, speed_limit)}
-                )
-                for point in exported.points
-            ]
-        }
-    )
+    # The suffix is the original approved path: a speed-only amendment preserves
+    # its task phases and approach envelopes as well as every local speed ceiling.
+    source_points = [prior_track.points[next_index], *prior_track.points[next_index:]]
+    if len(exported.points) != len(source_points):
+        raise RuntimeReplanError("RUNTIME_SPEED_EXPORT_POINT_COUNT_CHANGED")
+    points = []
+    for index, (point, source) in enumerate(zip(exported.points, source_points, strict=True)):
+        ceiling = min(point.speed_limit_mps, source.speed_limit_mps, speed_limit)
+        points.append(point.model_copy(update={
+            "speed_limit_mps": ceiling,
+            "phase": point.phase if index == 0 else source.phase,
+            "approach_speed_limit_mps": (
+                min(source.approach_speed_limit_mps, ceiling)
+                if source.approach_speed_limit_mps is not None else None),
+            "approach_distance_m": source.approach_distance_m,
+        }, deep=True))
+    track = Px4Track.model_validate({**exported.model_dump(mode="json"),
+                                    "points": [p.model_dump(mode="json") for p in points]})
     gates = {
         **_replacement_geometry_gates(
             route, clearance, track, prior_track, vehicle, expected_semantic_sha256,
@@ -1130,6 +1230,7 @@ def build_runtime_speed_replacement(
         task_graph=active_task_graph,
         prior_actions=active_runtime_actions,
         completed_step_ids=completed_runtime_action_step_ids,
+        completed_task_ids=completed_runtime_action_task_ids,
         graph=graph,
         prior_target_node=active_target_node or replacement.target_node,
         prior_return_node=active_return_node or replacement.return_node,
@@ -1158,9 +1259,11 @@ def build_runtime_speed_replacement(
 #   active_task_graph：活动任务图。
 #   active_runtime_actions：活动动作合同。
 #   completed_runtime_action_step_ids：已完成动作标识。
+#   completed_runtime_action_task_ids：经回执验证的历史完成任务标识。
 #   plugin_snapshot：任务冻结插件快照，独立构建时可不提供。
 # 输出：
 #   bound_replacement：整条路线门控通过并绑定执行修订的覆盖轨迹。
+@_replan_error_boundary
 def build_runtime_coverage_replacement(
     *,
     message: RuntimeUserMessage,
@@ -1181,6 +1284,7 @@ def build_runtime_coverage_replacement(
     active_task_graph: TaskGraph | None = None,
     active_runtime_actions: RuntimeActionExecutionContract | None = None,
     completed_runtime_action_step_ids: set[str] | None = None,
+    completed_runtime_action_task_ids: set[str] | None = None,
     plugin_snapshot: PluginSnapshot | None = None,
 ) -> RuntimeReplacementTrack:
     _validate_replan_input_binding(
@@ -1403,6 +1507,7 @@ def build_runtime_coverage_replacement(
         task_graph=active_task_graph,
         prior_actions=active_runtime_actions,
         completed_step_ids=completed_runtime_action_step_ids,
+        completed_task_ids=completed_runtime_action_task_ids,
         graph=graph,
         prior_target_node=active_target_node or target_node,
         prior_return_node=return_node,

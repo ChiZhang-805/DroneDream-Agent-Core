@@ -36,8 +36,9 @@ _MAX_ROUTE_COLLISION_WORK = 50_000_000
 def localization_required_clearance_m(variance_m2: float) -> float:
     if not finite_positive_number(variance_m2) or variance_m2 > 10_000.0:
         raise ValueError("LOCALIZATION_VARIANCE_BOUND_INVALID")
-    uncertainty = max(PLANNING_LOCALIZATION_ALLOWANCE_M,
-                      localization_uncertainty_margin_m(variance_m2))
+    uncertainty = max(
+        PLANNING_LOCALIZATION_ALLOWANCE_M, localization_uncertainty_margin_m(variance_m2)
+    )
     # 0.15 是预算允许的本地避障余量上限；微小数值余量避免边界舍入导致反复失败。
     clearance_m = uncertainty + 0.15 + 0.04 + 1e-9
     return clearance_m
@@ -53,9 +54,12 @@ def assess_tracking_corridor_budget(clearance_m: float, variance_m2: float | Non
     if not finite_positive_number(clearance_m):
         raise ValueError("route has no positive tracking corridor")
     local = max(0.05, min(0.15, clearance_m * 0.4))
-    uncertainty = max(PLANNING_LOCALIZATION_ALLOWANCE_M,
-                      localization_uncertainty_margin_m(variance_m2)
-                      if variance_m2 is not None else PLANNING_LOCALIZATION_ALLOWANCE_M)
+    uncertainty = max(
+        PLANNING_LOCALIZATION_ALLOWANCE_M,
+        localization_uncertainty_margin_m(variance_m2)
+        if variance_m2 is not None
+        else PLANNING_LOCALIZATION_ALLOWANCE_M,
+    )
     available = clearance_m - local - uncertainty
     allowance = max(0.0, clearance_m - local - 0.04)
     try:
@@ -64,12 +68,20 @@ def assess_tracking_corridor_budget(clearance_m: float, variance_m2: float | Non
         raise ValueError("route tracking budget overflow") from exc
     if not math.isfinite(maximum_variance):
         raise ValueError("route tracking budget overflow")
-    return {"minimum_route_clearance_m": clearance_m, "required_local_clearance_m": local,
-            "reserved_uncertainty_m": uncertainty, "minimum_tracking_allowance_m": 0.04,
-            "available_tracking_m": available, "clearance_deficit_m": max(0.0, 0.04 - available),
-            "maximum_localization_variance_m2": maximum_variance,
-            "uncertainty_basis": "live-native-localization" if variance_m2 is not None else "planning-assumption",
-            "live_localization_checked": variance_m2 is not None, "funded": available >= 0.04}
+    return {
+        "minimum_route_clearance_m": clearance_m,
+        "required_local_clearance_m": local,
+        "reserved_uncertainty_m": uncertainty,
+        "minimum_tracking_allowance_m": 0.04,
+        "available_tracking_m": available,
+        "clearance_deficit_m": max(0.0, 0.04 - available),
+        "maximum_localization_variance_m2": maximum_variance,
+        "uncertainty_basis": "live-native-localization"
+        if variance_m2 is not None
+        else "planning-assumption",
+        "live_localization_checked": variance_m2 is not None,
+        "funded": available >= 0.04,
+    }
 
 
 # 功能：
@@ -84,7 +96,9 @@ def build_tracking_corridor_budget(
     *,
     localization_covariance_m2: float | None = None,
 ) -> dict[str, float]:
-    assessment = assess_tracking_corridor_budget(minimum_route_clearance_m, localization_covariance_m2)
+    assessment = assess_tracking_corridor_budget(
+        minimum_route_clearance_m, localization_covariance_m2
+    )
     required_clearance_m = assessment["required_local_clearance_m"]
     reserved_uncertainty_m = assessment["reserved_uncertainty_m"]
     available_tracking_m = assessment["available_tracking_m"]
@@ -489,7 +503,9 @@ def vehicle_clearance(
 #   radius_m、half_height_m：机体水平半径与半高，单位米且严格为正。
 # 输出：
 #   samples：与位置顺序一致的（净空米数，障碍索引）列表；无近处障碍为（999.0，-1）。
-def minimum_vehicle_clearances(points, primitives, *, radius_m: float, half_height_m: float) -> list[tuple[float, int]]:
+def minimum_vehicle_clearances(
+    points, primitives, *, radius_m: float, half_height_m: float
+) -> list[tuple[float, int]]:
     if not all(finite_positive_number(value) for value in (radius_m, half_height_m)):
         raise ValueError("vehicle envelope dimensions must be positive")
     if not isinstance(points, (tuple, list)) or len(points) > _MAX_ROUTE_SAMPLES:
@@ -498,7 +514,11 @@ def minimum_vehicle_clearances(points, primitives, *, radius_m: float, half_heig
         raise ValueError("collision primitive budget exceeded")
     frozen_points = []
     for point in points:
-        if not isinstance(point, (tuple, list)) or len(point) != 3 or not all(_finite(v) for v in point):
+        if (
+            not isinstance(point, (tuple, list))
+            or len(point) != 3
+            or not all(_finite(v) for v in point)
+        ):
             raise ValueError("collision point must contain three finite coordinates")
         frozen_points.append(tuple(point))
     frozen_primitives = [_validated_primitive(primitive) for primitive in primitives]
@@ -577,9 +597,10 @@ def validate_route_clearance(
     semantic, semantic_sha256 = _load(semantic_path)
     primitives = planning_collision_primitives(semantic)
     from .traversability import TraversableAirspace
+
     traversability = TraversableAirspace(
-        semantic, primitives, radius_m=vehicle_diameter_m / 2,
-        half_height_m=vehicle_height_m / 2)
+        semantic, primitives, radius_m=vehicle_diameter_m / 2, half_height_m=vehicle_height_m / 2
+    )
     # The hard operating-volume clearance is capped, so an obstacle farther
     # than that cap cannot lower any sample's minimum or cause a collision.
     # Conservative full-rotation bounds preserve the exact report while avoiding
@@ -588,8 +609,9 @@ def validate_route_clearance(
     if traversability.active:
         expansion = math.hypot(vehicle_diameter_m / 2, vehicle_height_m / 2)
         expansion += traversability.cap
-        bounded_primitives = [(primitive, *primitive_bounds(primitive, expansion))
-                              for primitive in primitives]
+        bounded_primitives = [
+            (primitive, *primitive_bounds(primitive, expansion)) for primitive in primitives
+        ]
     route_points = [(point.x, point.y, point.z) for point in route.positions_m]
     segments = list(zip(route_points, route_points[1:], strict=False))
     if not segments:
@@ -605,13 +627,49 @@ def validate_route_clearance(
     from time import monotonic
 
     from .model_harness.progress import progress_sink, report_progress
+
     observing = progress_sink.get() is not None
     started = monotonic()
     next_progress = started + 4
     if observing:
-        report_progress("clearance",
-            f"开始检查一条候选路线：共 {len(segments)} 个连续线段，对照 {len(primitives)} 个地图碰撞基元。无人机按直径 {vehicle_diameter_m:.2f} 米、高度 {vehicle_height_m:.2f} 米的三维包络计算，不把无人机当作没有体积的点。\n\n检查将沿路线以不大于 {sample_interval_m:.2f} 米的间隔采样，并从净空结果扣除半个实际采样步距，为采样点之间的空间保留保守余量。因此，两个路径点本身没有碰到障碍，并不意味着中间这一段可以穿过墙壁或天花板。\n\n本阶段会保留各段最小间隙、对应位置和潜在冲突。多条候选路线需要分别检查；尚未检查的部分不会提前计为通过。此处使用地图中的静态几何，不能代替起飞前和飞行中的实时传感器检查。",
-            f"Checking {len(segments)} continuous segments against {len(primitives)} collision primitives, using a {vehicle_diameter_m:.2f} m wide and {vehicle_height_m:.2f} m high vehicle envelope.\n\nSamples are at most {sample_interval_m:.2f} m apart; half the actual sample spacing is deducted from clearance to conservatively cover gaps between samples. Clear endpoints alone do not establish a clear segment.\n\nEach candidate is checked separately, retaining minimum gaps and potential conflicts. Unchecked segments are not passed. Static map checks do not replace live sensor checks.")
+        report_progress(
+            "clearance",
+            (
+                "开始检查一条候选路线：共 "
+                f"{len(segments)}"
+                " 个连续线段，对照 "
+                f"{len(primitives)}"
+                " 个地图碰撞基元。无人机按直径 "
+                f"{vehicle_diameter_m:.2f}"
+                " 米、高度 "
+                f"{vehicle_height_m:.2f}"
+                " 米的三维包络计算，不把无人机当作没有体积的点。\n\n检查将沿路线以不大于 "
+                f"{sample_interval_m:.2f}"
+                " 米的间隔采样，并从净空结果扣除半个实际采样步距，"
+                "为采样点之间的空间保留保守余量。因此，两个路径点本身没有碰到障碍，"
+                "并不意味着中间这一段可以穿过墙壁或天花板。\n\n"
+                "本阶段会保留各段最小间隙、对应位置和潜在冲突。多条候选路线需要分别检查；"
+                "尚未检查的部分不会提前计为通过。此处使用地图中的静态几何，"
+                "不能代替起飞前和飞行中的实时传感器检查。"
+            ),
+            (
+                "Checking "
+                f"{len(segments)}"
+                " continuous segments against "
+                f"{len(primitives)}"
+                " collision primitives, using a "
+                f"{vehicle_diameter_m:.2f}"
+                " m wide and "
+                f"{vehicle_height_m:.2f}"
+                " m high vehicle envelope.\n\nSamples are at most "
+                f"{sample_interval_m:.2f}"
+                " m apart; half the actual sample spacing is deducted from clearance to "
+                "conservatively cover gaps between samples. Clear endpoints alone do not "
+                "establish a clear segment.\n\nEach candidate is checked separately, "
+                "retaining minimum gaps and potential conflicts. Unchecked segments are "
+                "not passed. Static map checks do not replace live sensor checks."
+            ),
+        )
     for segment_index, (start, end) in enumerate(segments):
         samples = _segment_samples(start, end, sample_interval_m)
         if sample_count + len(samples) > _MAX_ROUTE_SAMPLES:
@@ -625,9 +683,11 @@ def validate_route_clearance(
                 raise ValueError("route collision query budget exceeded")
             low = tuple(min(start[i], end[i]) for i in range(3))
             high = tuple(max(start[i], end[i]) for i in range(3))
-            candidates = [primitive for primitive, minimum, maximum in bounded_primitives
-                          if all(minimum[i] <= high[i] and maximum[i] >= low[i]
-                                 for i in range(3))]
+            candidates = [
+                primitive
+                for primitive, minimum, maximum in bounded_primitives
+                if all(minimum[i] <= high[i] and maximum[i] >= low[i] for i in range(3))
+            ]
         # Charge only the exact queries that will run after the conservative
         # broad phase. Distant building cells do not multiply every sample.
         # The original finite work ceiling still applies across all segments.
@@ -648,11 +708,14 @@ def validate_route_clearance(
                 if area_clearance < -penetration_tolerance_m:
                     collision_count += 1
                     if len(collisions) < 100:
-                        collisions.append(RouteCollision(
-                            sample_index=sample_count,
-                            position_m=Vector3(x=point[0], y=point[1], z=point[2]),
-                            primitive_name=area_name,
-                            clearance_m=area_clearance))
+                        collisions.append(
+                            RouteCollision(
+                                sample_index=sample_count,
+                                position_m=Vector3(x=point[0], y=point[1], z=point[2]),
+                                primitive_name=area_name,
+                                clearance_m=area_clearance,
+                            )
+                        )
             for primitive in candidates:
                 clearance = (
                     _clearance(
@@ -685,9 +748,41 @@ def validate_route_clearance(
             if observing and sample_count % 32 == 0 and monotonic() >= next_progress:
                 elapsed = monotonic() - started
                 next_progress = monotonic() + 4
-                report_progress("clearance",
-                    f"本条候选路线已检查 {sample_count} 个采样位置，正在处理第 {segment_index + 1}/{len(segments)} 段，计算已用 {elapsed:.1f} 秒。当前最小保守间隙为 {minimum:.3f} 米，发现 {collision_count} 次超出容差的包络冲突记录；这些是扫描至今的中间结果，最终结论须等待整条路线完成。",
-                    f"Checked {sample_count} sample positions; processing segment {segment_index + 1}/{len(segments)}, elapsed {elapsed:.1f} s. Minimum conservative gap so far: {minimum:.3f} m; {collision_count} envelope conflicts beyond tolerance. These are intermediate observations, not the final route result.")
+                report_progress(
+                    "clearance",
+                    (
+                        "本条候选路线已检查 "
+                        f"{sample_count}"
+                        " 个采样位置，正在处理第 "
+                        f"{segment_index + 1}"
+                        "/"
+                        f"{len(segments)}"
+                        " 段，计算已用 "
+                        f"{elapsed:.1f}"
+                        " 秒。当前最小保守间隙为 "
+                        f"{minimum:.3f}"
+                        " 米，发现 "
+                        f"{collision_count}"
+                        " 次超出容差的包络冲突记录；这些是扫描至今的中间结果，"
+                        "最终结论须等待整条路线完成。"
+                    ),
+                    (
+                        "Checked "
+                        f"{sample_count}"
+                        " sample positions; processing segment "
+                        f"{segment_index + 1}"
+                        "/"
+                        f"{len(segments)}"
+                        ", elapsed "
+                        f"{elapsed:.1f}"
+                        " s. Minimum conservative gap so far: "
+                        f"{minimum:.3f}"
+                        " m; "
+                        f"{collision_count}"
+                        " envelope conflicts beyond tolerance. These are intermediate "
+                        "observations, not the final route result."
+                    ),
+                )
         if len(route_points) > 1:
             segment_minimum_clearances_m.append(segment_minimum)
     report = RouteClearanceReport(
@@ -705,5 +800,25 @@ def validate_route_clearance(
         collisions=collisions,
     )
     if observing:
-        report_progress("clearance", f"本条路线净空计算完成，用时 {monotonic() - started:.1f} 秒，共检查 {sample_count} 个位置。静态净空检查{'通过' if report.accepted else '未通过'}；接下来还要结合操作余量和候选路线评价确定是否采用。", f"Clearance calculation completed in {monotonic() - started:.1f} s for {sample_count} positions. Static check {'passed' if report.accepted else 'did not pass'}; operational margins and candidate evaluation still determine selection.")
+        report_progress(
+            "clearance",
+            (
+                "本条路线净空计算完成，用时 "
+                f"{monotonic() - started:.1f}"
+                " 秒，共检查 "
+                f"{sample_count}"
+                " 个位置。静态净空检查"
+                f"{('通过' if report.accepted else '未通过')}"
+                "；接下来还要结合操作余量和候选路线评价确定是否采用。"
+            ),
+            (
+                "Clearance calculation completed in "
+                f"{monotonic() - started:.1f}"
+                " s for "
+                f"{sample_count}"
+                " positions. Static check "
+                f"{('passed' if report.accepted else 'did not pass')}"
+                "; operational margins and candidate evaluation still determine selection."
+            ),
+        )
     return report

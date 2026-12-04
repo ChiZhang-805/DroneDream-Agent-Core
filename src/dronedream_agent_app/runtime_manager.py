@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from dronedream_agent_core.camera_clock import validate_native_camera_clock
 from dronedream_agent_core.contract_json import decode_contract_json
 from dronedream_agent_core.contracts import (
     MapAsset,
@@ -36,7 +37,6 @@ from dronedream_agent_core.contracts import (
     VehicleAsset,
 )
 from dronedream_agent_core.hashing import sha256_json
-from dronedream_agent_core.local_policy_packages import load_local_policy_package
 from dronedream_agent_core.model_harness.boundary import (
     HarnessControlPlaneReceipt,
     HarnessInputEnvelope,
@@ -47,6 +47,7 @@ from dronedream_agent_core.model_harness.boundary import (
     validate_output_against_boundaries,
 )
 from dronedream_agent_core.model_harness.memory import MemoryOwnerScope
+from dronedream_agent_core.payload_runtime import validate_payload_runtime
 from dronedream_agent_core.plugin_contracts import PluginSnapshot
 from dronedream_agent_core.plugin_files import (
     check_plain_plugin_path,
@@ -54,32 +55,36 @@ from dronedream_agent_core.plugin_files import (
     portable_plugin_path,
     read_plugin_file,
 )
+from dronedream_agent_core.policy_packages import load_local_policy_package
 from dronedream_agent_core.runtime_interrupt import submit_runtime_message
 from dronedream_agent_core.runtime_plugins import runtime_extension_registry
-from dronedream_agent_core.simulation_camera_clock import validate_native_camera_clock
-from dronedream_agent_core.simulation_payload_runtime import validate_payload_runtime
-from dronedream_agent_core.simulation_sensor_runtime import validate_native_sensor_runtime
+from dronedream_agent_core.sensor_runtime import validate_native_sensor_runtime
 from dronedream_agent_core.windows_paths import windows_drive_path_to_wsl
 from dronedream_plugin_sdk.protocol import decode_json, encode_json
 
-from .asset_runtime_resolver import (
+from .asset_resolver import (
     AssetRuntimeResolutionError,
     qualification_matches_environment,
     resolve_versioned_map,
     resolve_versioned_vehicle,
 )
-from .custom_models import ModelConnection
-from .live_map import LiveMap, resolve_live_map
-from .plugin_manager import PluginManager, PluginManagerError
-from .runtime_control_records import (
+from .control_records import (
     RuntimeControlRecordError,
     read_active_session,
     read_control_record,
     read_takeover_evidence,
 )
-from .runtime_failure import executor_failure_detail, qualification_worker_failure
-from .runtime_launch_settings import bounded_integer, packaged_executor, positive_seconds
-from .runtime_resource_manifest import verify_runtime_resource_manifest
+from .custom_models import ModelConnection
+from .launch_settings import bounded_integer, packaged_executor, positive_seconds
+from .live_map import LiveMap, resolve_live_map
+from .plugin_manager import PluginManager, PluginManagerError
+from .runtime_failure import (
+    executor_failure_detail,
+    mission_outcome_detail,
+    qualification_timeout_reason,
+    qualification_worker_failure,
+)
+from .runtime_manifest import verify_runtime_resource_manifest
 from .storage import AppStore
 
 
@@ -303,9 +308,9 @@ class RuntimeManager:
         runtime = self.resource_root / "runtime"
         required = (
             runtime / "requirements-linux.txt",
-            runtime / "px4_offboard_track_executor.py",
-            runtime / "px4_checkpoint_executor.py",
-            runtime / "runtime_depth_safety_worker.py",
+            runtime / "offboard.py",
+            runtime / "checkpoints.py",
+            runtime / "perception.py",
             runtime / "native-sensors" / "native-sensor-runtime.json",
             runtime / "native-sensors" / "libdronedream-magnetometer.so",
             runtime / "native-sensors" / "magnetic-field-probe",
@@ -851,8 +856,8 @@ class RuntimeManager:
         # The Gazebo adapter drives the current checkpoint/phase-channel executor.
         # The lower-level offboard script is imported by that executor and cannot
         # satisfy the live phase, safety, and control-authority contract on its own.
-        executor = self.resource_root / "runtime" / "px4_checkpoint_executor.py"
-        base_executor = self.resource_root / "runtime" / "px4_offboard_track_executor.py"
+        executor = self.resource_root / "runtime" / "checkpoints.py"
+        base_executor = self.resource_root / "runtime" / "offboard.py"
         if not executor.is_file():
             raise RuntimeBridgeError("RUNTIME_ADAPTER_RESOURCE_MISSING")
         work_root = work_root.resolve()
@@ -868,7 +873,7 @@ class RuntimeManager:
         stderr_path = run_dir.with_name(f"{run_dir.name}.desktop.stderr.log")
         command = [
             "-m",
-            "dronedream_agent_core.asset_qualification_cli",
+            "dronedream_agent_core.qualification_cli",
             "--work-root",
             _wsl_path(work_root),
             "--run-dir",
@@ -936,7 +941,7 @@ class RuntimeManager:
                         failure = qualification_worker_failure(run_dir)
                         if failure is None and remaining > 0:
                             continue
-                        failure = failure or "ASSET_QUALIFICATION_RUNTIME_TIMEOUT"
+                        failure = failure or qualification_timeout_reason(run_dir)
                         self._request_runtime_abort(
                             run_dir, reason=failure, source=f"desktop:asset-qualification:{job_id}"
                         )
@@ -1203,7 +1208,7 @@ class RuntimeManager:
                 "install -d -m 0755 /usr/share/keyrings; "
                 "curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key "
                 "-o /usr/share/keyrings/ros-archive-keyring.gpg; "
-                ". /etc/os-release; test \"$UBUNTU_CODENAME\" = noble; "
+                '. /etc/os-release; test "$UBUNTU_CODENAME" = noble; '
                 "printf '%s\\n' "
                 "'deb [arch=amd64 signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] "
                 "http://packages.ros.org/ros2/ubuntu noble main' "
@@ -1217,14 +1222,9 @@ class RuntimeManager:
                 "printf 'DRONEDREAM_ROS_BASE_READY\\n'",
                 timeout=1_800,
             )
-            if (
-                ros_install.returncode != 0
-                or "DRONEDREAM_ROS_BASE_READY" not in ros_install.stdout
-            ):
+            if ros_install.returncode != 0 or "DRONEDREAM_ROS_BASE_READY" not in ros_install.stdout:
                 detail = (ros_install.stderr or ros_install.stdout)[-1_000:]
-                raise RuntimeBridgeError(
-                    f"RUNTIME_PROVISION_FAILED:installingRos:{detail}"
-                )
+                raise RuntimeBridgeError(f"RUNTIME_PROVISION_FAILED:installingRos:{detail}")
             current = self.status()
             if not current["runtime_available"]:
                 raise RuntimeBridgeError("RUNTIME_PROVISION_FAILED:installingRos:probe")
@@ -1359,17 +1359,25 @@ class RuntimeManager:
     #   grant：本次连接所用凭据。
     #   gateway：模型服务地址。
     #   api_style：接口协议标识。
+    #   supports_image_input：本次连接的图像能力声明，随凭据一起传递到 Runtime。
     # 输出：
     #   lines：以 LF 分行的环境变量导出语句。
     @staticmethod
     def _secret_lines(
-        provider: str, model_id: str, grant: str, gateway: str, api_style: str = "chat-completions"
+        provider: str,
+        model_id: str,
+        grant: str,
+        gateway: str,
+        api_style: str = "chat-completions",
+        *,
+        supports_image_input: bool = False,
     ) -> str:
         prefix = re.sub(r"[^A-Z0-9]+", "_", provider.upper()).strip("_") or "CUSTOM"
         values = {
             f"{prefix}_API_KEY": grant,
             f"{prefix}_BASE_URL": gateway,
             f"{prefix}_MODEL": model_id,
+            f"{prefix}_SUPPORTS_IMAGE_INPUT": "true" if supports_image_input else "false",
         }
         if api_style:
             values[f"{prefix}_API_STYLE"] = api_style
@@ -1386,6 +1394,7 @@ class RuntimeManager:
     #   grant：本次连接所用凭据。
     #   gateway：模型服务地址。
     #   api_style：接口协议标识。
+    #   supports_image_input：本次连接声明的图像能力。
     # 输出：
     #   None：不返回业务数据。
     @classmethod
@@ -1398,9 +1407,17 @@ class RuntimeManager:
         grant: str,
         gateway: str,
         api_style: str = "chat-completions",
+        supports_image_input: bool = False,
     ) -> None:
         check_plain_plugin_path(path)
-        content = cls._secret_lines(provider, model_id, grant, gateway, api_style)
+        content = cls._secret_lines(
+            provider,
+            model_id,
+            grant,
+            gateway,
+            api_style,
+            supports_image_input=supports_image_input,
+        )
         owned = None
         try:
             with path.open("x", encoding="utf-8", newline="\n") as output:
@@ -1485,12 +1502,12 @@ class RuntimeManager:
         map_content_sha256 = thread.get("selected_map_content_sha256")
         independent_route_control = self._independent_route_control_enabled()
         (
-            local_policy_packages,
+            policy_packages,
             local_policy_qualifications,
             local_policy_simulation_admissions,
         ) = ((), (), ()) if independent_route_control else self._local_policy_runtime_resources()
         local_policy_trial = self._local_policy_trial_resource(
-            local_policy_packages, local_policy_qualifications, local_policy_simulation_admissions
+            policy_packages, local_policy_qualifications, local_policy_simulation_admissions
         )
         vehicle_content_sha256 = thread.get("selected_vehicle_content_sha256")
         if (map_content_sha256 is None) != (vehicle_content_sha256 is None):
@@ -1521,14 +1538,14 @@ class RuntimeManager:
 
                 validate_trial_configuration(
                     local_policy_trial,
-                    local_policy_packages,
+                    policy_packages,
                     map_selection.semantic,
                     VehicleAsset.model_validate_json(
                         read_plugin_file(vehicle_selection.vehicle_metadata, limit=1024 * 1024)
                     ),
                 )
             environment_versions = self.qualification_environment_versions()
-            from .asset_runtime_resolver import trial_asset_environment_matches
+            from .asset_resolver import trial_asset_environment_matches
 
             if not environment_versions or not all(
                 qualification_matches_environment(record, environment_versions)
@@ -1626,18 +1643,23 @@ class RuntimeManager:
             # Its evidence is already covered by the prepared-mission authority;
             # verify the original qualified world and exact observed delta before
             # handing the same semantic bytes to the Linux executor.
-            from dronedream_agent_core.mission_launch_binding import (
+            from dronedream_agent_core.launch_binding import (
                 resolve_mission_execution_semantic,
             )
 
-            from .map_refinement_source import map_observation_source
+            from .map_source import map_observation_source
 
             semantic = resolve_mission_execution_semantic(
-                prepared=prepared_mission, output_dir=prepared.parent,
-                base_semantic_path=semantic, graph=bound_map,
+                prepared=prepared_mission,
+                output_dir=prepared.parent,
+                base_semantic_path=semantic,
+                graph=bound_map,
                 vehicle=decode_contract_json(
-                    read_plugin_file(vehicle_metadata, limit=1024 * 1024), VehicleAsset,
-                    limit=1024 * 1024, node_limit=100_000),
+                    read_plugin_file(vehicle_metadata, limit=1024 * 1024),
+                    VehicleAsset,
+                    limit=1024 * 1024,
+                    node_limit=100_000,
+                ),
                 source_loader=lambda: map_observation_source(map_record),
             )
             if (
@@ -1713,7 +1735,7 @@ class RuntimeManager:
         runtime_metadata = runtime_capability.metadata
         interrupt_metadata = interrupt_capability.metadata
         runtime = self.resource_root / "runtime"
-        local_policy_enabled = bool(local_policy_packages)
+        local_policy_enabled = bool(policy_packages)
         try:
             executor = packaged_executor(runtime, runtime_metadata.get("executor", ""))
             checkpoint_executor = packaged_executor(
@@ -1766,11 +1788,11 @@ class RuntimeManager:
         )
         local_navigation_visual_enabled = (
             self._local_policy_packages_have_role(
-                local_policy_packages,
+                policy_packages,
                 "perception-encoder",
             )
             if local_policy_enabled
-            else provider in visual_providers
+            else provider in visual_providers and connection.supports_image_input
         )
         heading_policy = (
             "route-tangent-relative" if local_navigation_visual_enabled else "measured-hold"
@@ -1828,17 +1850,8 @@ class RuntimeManager:
             f"{hold_timeout:g}",
             "--runtime-replan-hold-seconds",
             f"{replan_hold:g}",
-            "--local-navigation-provider",
-            local_navigation_provider,
-            "--local-navigation-model-timeout-seconds",
-            f"{local_navigation_timeout:g}",
-            "--local-navigation-period-seconds",
-            f"{local_navigation_period:g}",
-            "--local-navigation-context-id",
-            contract_id,
-            "--require-local-navigation-control-authority",
             "--heading-policy",
-            heading_policy,
+            "route-tangent-relative" if independent_route_control else heading_policy,
             "--maximum-yaw-rate-deg-s",
             "20",
         ]
@@ -1853,54 +1866,43 @@ class RuntimeManager:
                     "0.1",
                 ]
             )
-        if local_navigation_fallback_provider is not None:
+        if independent_route_control:
+            command.extend(["--independent-route-control", "--simulation-map-fusion"])
+        else:
             command.extend(
                 [
-                    "--local-navigation-fallback-provider",
-                    local_navigation_fallback_provider,
-                    "--local-navigation-fallback-model-timeout-seconds",
-                    f"{configured_local_navigation_timeout:g}",
+                    "--local-navigation-provider",
+                    local_navigation_provider,
+                    "--local-navigation-model-timeout-seconds",
+                    f"{local_navigation_timeout:g}",
+                    "--local-navigation-period-seconds",
+                    f"{local_navigation_period:g}",
+                    "--local-navigation-context-id",
+                    contract_id,
+                    "--require-local-navigation-control-authority",
                 ]
             )
-        for package_path in local_policy_packages:
-            command.extend(["--local-policy-package", _wsl_path(package_path)])
-        for qualification_path in local_policy_qualifications:
-            command.extend(["--local-policy-qualification", _wsl_path(qualification_path)])
-        for admission_path in local_policy_simulation_admissions:
-            command.extend(["--local-policy-simulation-admission", _wsl_path(admission_path)])
-        if local_policy_trial is not None:
-            command.extend(["--local-policy-trial", _wsl_path(local_policy_trial)])
+            if local_navigation_fallback_provider is not None:
+                command.extend(
+                    [
+                        "--local-navigation-fallback-provider",
+                        local_navigation_fallback_provider,
+                        "--local-navigation-fallback-model-timeout-seconds",
+                        f"{configured_local_navigation_timeout:g}",
+                    ]
+                )
+            for package_path in policy_packages:
+                command.extend(["--local-policy-package", _wsl_path(package_path)])
+            for qualification_path in local_policy_qualifications:
+                command.extend(["--local-policy-qualification", _wsl_path(qualification_path)])
+            for admission_path in local_policy_simulation_admissions:
+                command.extend(["--local-policy-simulation-admission", _wsl_path(admission_path)])
+            if local_policy_trial is not None:
+                command.extend(["--local-policy-trial", _wsl_path(local_policy_trial)])
+                if local_navigation_visual_enabled:
+                    command.append("--simulation-map-fusion")
             if local_navigation_visual_enabled:
-                command.append("--simulation-map-fusion")
-        if local_navigation_visual_enabled:
-            command.append("--local-navigation-visual-enabled")
-        if independent_route_control:
-            # 不向独立控制器携带失效模型包或云端导航调用；大模型仍负责任务与改令。
-            # 仅移除导航模型参数，保留账户授权、地图/机型绑定、检查点和中断控制。
-            pair_flags = {
-                "--local-navigation-provider",
-                "--local-navigation-model-timeout-seconds",
-                "--local-navigation-period-seconds",
-                "--local-navigation-context-id",
-                "--local-navigation-fallback-provider",
-                "--local-navigation-fallback-model-timeout-seconds",
-            }
-            clean_command = []
-            index = 0
-            while index < len(command):
-                if command[index] in pair_flags:
-                    index += 2
-                elif command[index] in {
-                    "--require-local-navigation-control-authority",
-                    "--local-navigation-visual-enabled",
-                }:
-                    index += 1
-                else:
-                    clean_command.append(command[index])
-                    index += 1
-            command = clean_command
-            command[command.index("--heading-policy") + 1] = "route-tangent-relative"
-            command.extend(["--independent-route-control", "--simulation-map-fusion"])
+                command.append("--local-navigation-visual-enabled")
         command_text = " ".join(shlex.quote(value) for value in command)
         secret_wsl = shlex.quote(_wsl_path(secret_path))
         native_preflight_marker_wsl = shlex.quote(
@@ -1962,6 +1964,7 @@ class RuntimeManager:
                 grant=connection.api_key,
                 gateway=gateway,
                 api_style=connection.api_style,
+                supports_image_input=connection.supports_image_input,
             )
             secret_identity = secret_path.stat(follow_symlinks=False)
             stdout = (execution_root / "desktop-runtime.stdout.log").open("x", encoding="utf-8")
@@ -2038,20 +2041,25 @@ class RuntimeManager:
                     stderr.close()
             result_path = run_dir / "workflow-result.json"
             final_state = "failed"
-            if return_code == 0 and result_path.is_file():
+            result = None
+            # A goal-unconfirmed result has a nonzero CLI exit code. Read its
+            # bound evidence too, so completed flight is not reported as a crash.
+            if result_path.is_file():
                 try:
-                    result = decode_contract_json(
+                    candidate_result = decode_contract_json(
                         read_plugin_file(result_path, limit=16 * 1024 * 1024),
                         SimulationWorkflowResult,
                         limit=16 * 1024 * 1024,
                         node_limit=2_000_000,
                     )
-                    # 零退出或 status 字符串不能替代实际结果契约及本次计划身份。
                     if (
-                        result.status == "verified"
-                        and result.contract_id == authority.contract_id
-                        and result.prepared_mission_sha256 == authority.prepared_mission_sha256
+                        candidate_result.contract_id != authority.contract_id
+                        or candidate_result.prepared_mission_sha256
+                        != authority.prepared_mission_sha256
                     ):
+                        raise ValueError("execution result identity changed")
+                    result = candidate_result
+                    if return_code == 0 and result.status == "verified":
                         final_state = "completed"
                 except (OSError, ValueError):
                     final_state = "failed"
@@ -2064,6 +2072,12 @@ class RuntimeManager:
                 "prepared_mission_sha256": authority.prepared_mission_sha256,
                 "completed_at": datetime.now(UTC).isoformat(),
             }
+            outcome = result.mission_outcome if result is not None else None
+            if outcome is not None:
+                metadata["mission_outcome"] = outcome.model_dump(mode="json")
+            outcome_message = mission_outcome_detail(
+                outcome, english=self._thread_locale(thread_id) == "en-US"
+            )
             failure_detail = ""
             if final_state == "failed":
                 # 只公开约定格式的错误码，不把日志里的路径、令牌或任意异常正文返回界面。
@@ -2091,6 +2105,9 @@ class RuntimeManager:
                 if executor_detail is not None:
                     issue, explanation = executor_detail
                     metadata["failure_explanation"] = explanation
+                if outcome_message is not None:
+                    issue = "TASK_GOAL_UNCONFIRMED"
+                    metadata["failure_explanation"] = outcome_message
                 metadata["issue"] = issue
                 failure_detail = f" ({issue})"
                 if executor_detail is not None:
@@ -2109,7 +2126,8 @@ class RuntimeManager:
                     thread_id,
                     role="assistant",
                     kind="status" if final_state == "completed" else "error",
-                    content=(
+                    content=outcome_message
+                    or (
                         "Simulation completed"
                         if english and final_state == "completed"
                         else "Simulation failed; execution stopped"
@@ -2270,6 +2288,16 @@ class RuntimeManager:
                 "workflow_evidence_chain_head": result.workflow_evidence_chain_head,
                 "completion_assessment": result.completion_assessment.model_dump(mode="json"),
                 "completion_model_call": result.completion_model_call.model_dump(mode="json"),
+                "mission_outcome": (
+                    result.mission_outcome.model_dump(mode="json")
+                    if result.mission_outcome is not None
+                    else None
+                ),
+                "observation_input_summary": (
+                    result.observation_input_summary.model_dump(mode="json")
+                    if result.observation_input_summary is not None
+                    else None
+                ),
                 "checkpoint_model_calls": [
                     decision.model_call.model_dump(mode="json")
                     for decision in result.checkpoint_decisions

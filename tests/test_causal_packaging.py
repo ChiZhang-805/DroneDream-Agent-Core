@@ -7,9 +7,9 @@ from pathlib import Path
 import onnx
 import pytest
 import torch
+from test_admission_dataset import _module
 from test_causal_policy import samples
-from test_local_policy_admission_dataset import _module
-from test_local_policy_packages import (
+from test_policy_packages import (
     _write_brightness_perception_encoder,
     _write_high_anomaly_detector,
     _write_low_cross_modal_consistency_critic,
@@ -18,10 +18,10 @@ from test_local_policy_packages import (
     _write_payload_adapter,
 )
 
-from dronedream_agent_core.control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
-from dronedream_agent_core.local_expert_harness import NAVIGATION_EXPERT_ROLES
-from dronedream_agent_core.local_policy_packages import load_local_policy_package
-from dronedream_agent_core.local_policy_training import (
+from dronedream_agent_core.expert_routing import NAVIGATION_EXPERT_ROLES
+from dronedream_agent_core.feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from dronedream_agent_core.policy_packages import load_local_policy_package
+from dronedream_agent_core.policy_training import (
     LocalPolicyTrainingConfig,
     _new_model,
     write_local_policy_package,
@@ -323,7 +323,7 @@ def test_unbound_external_weights_never_enter_assembled_package(base_package, tm
 # 输出：
 #   None：不返回业务数据。
 def test_real_admission_backend_consumes_cross_role_history(base_package, tmp_path):
-    from test_risk_admission_evidence import synthetic_risk_evidence
+    from test_risk_admission import synthetic_risk_evidence
 
     base_package = complete_current_base(base_package, tmp_path)
     paths = replacements(tmp_path)
@@ -350,9 +350,12 @@ def test_real_admission_backend_consumes_cross_role_history(base_package, tmp_pa
     dataset = tmp_path / "admission.jsonl"
     dataset.write_text("\n".join(row.model_dump_json() for row in rows), encoding="utf-8")
     metrics, latencies = _module()._evaluate_runtime_package(
-        package.manifest_path.parent, dataset, navigation_role="precision-maneuver-policy",
+        package.manifest_path.parent,
+        dataset,
+        navigation_role="precision-maneuver-policy",
         action_risk_evidence=synthetic_risk_evidence(
-            next(a.sha256 for a in package.manifest.artifacts if a.role == 'risk-critic')),
+            next(a.sha256 for a in package.manifest.artifacts if a.role == "risk-critic")
+        ),
     )
     assert metrics.sample_count == 4  # 3,5,7,9; first three observations only warm history
     assert len(latencies) == 4
@@ -366,7 +369,7 @@ def test_real_admission_backend_consumes_cross_role_history(base_package, tmp_pa
 # 输出：
 #   root：完整合成候选包目录。
 def complete_current_base(raw_base, tmp_path):
-    from test_complete_artifact_assembly import build_recipe
+    from test_artifact_assembly import build_recipe
 
     from dronedream_agent_core.training.artifact_assembly import assemble_complete_ensemble
 
@@ -409,10 +412,16 @@ def test_policy_replacement_cannot_hide_unproven_or_contaminated_advisors(
         lineage_path = base_package / "assembly-receipt.json"
         lineage = json.loads(lineage_path.read_bytes())
         lineage["expert_evidence"][role]["training_receipt_sha256"] = hashlib.sha256(
-            path.read_bytes()).hexdigest()
+            path.read_bytes()
+        ).hexdigest()
         lineage_path.write_text(json.dumps(lineage))
     with pytest.raises(ValueError, match="LINEAGE|SPATIAL_SPLIT|HOLDOUT_LEAKAGE"):
-        assemble_causal_package(base_root=base_package, navigation_models=paths,
-            navigation_receipts=receipts, output_root=tmp_path / "rejected-package",
-            package_id="unit.rejected", history_length=4)
+        assemble_causal_package(
+            base_root=base_package,
+            navigation_models=paths,
+            navigation_receipts=receipts,
+            output_root=tmp_path / "rejected-package",
+            package_id="unit.rejected",
+            history_length=4,
+        )
     assert not (tmp_path / "rejected-package").exists()

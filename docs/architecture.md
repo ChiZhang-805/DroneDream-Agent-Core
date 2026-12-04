@@ -1,12 +1,12 @@
 # Architecture and authority boundaries
 
 The forward implementation plan, runtime/training architecture and whole-product
-completion gates are maintained in [AUTONOMY_ARCHITECTURE_MASTER_PLAN.md](AUTONOMY_ARCHITECTURE_MASTER_PLAN.md).
+completion gates are maintained in [autonomy-plan.md](autonomy-plan.md).
 This document retains detailed authority boundaries and historical context; it
 does not independently qualify the current model package.
 
 For the current continuous-control candidate, verified limitations and the next
-implementation batch, read [CONTINUOUS_CONTROL_UPGRADE.md](CONTINUOUS_CONTROL_UPGRADE.md).
+implementation batch, read [control-history.md](control-history.md).
 Historical flight results in this document apply to their original packages and
 asset bindings. They do not establish qualification for the current direct-control
 weights, whose latest closed-loop trial failed.
@@ -354,4 +354,4 @@ the desktop and Runtime source. Source publication does not authorize release of
 user records, credentials, private experiment history, or imported third-party assets.
 Keep the existing incubation history private and export only reviewed source content.
 Publishing source does not waive current model admission or end-to-end flight gates.
-See [the publication policy](open-source-publication.md).
+See [the publication policy](publication.md).

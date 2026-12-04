@@ -8,8 +8,8 @@ from dataclasses import asdict, dataclass
 from typing import Literal
 
 from .contracts import RawRangeSample, Vector3
-from .depth_projection_native import NATIVE_DEPTH_AVAILABLE, project_native_depth
 from .hashing import sha256_json
+from .native_projection import NATIVE_DEPTH_AVAILABLE, project_native_depth
 
 DEPTH_REDUCTION_SEMANTICS = (
     "all-source-pixels; nearest-radial-hit-per-tile at original pixel; "
@@ -24,8 +24,12 @@ DEPTH_REDUCTION_SEMANTICS = (
 # 输出：
 #   stride：每个区块的像素边长。
 def metric_depth_sample_stride(*, width: int, height: int) -> int:
-    if (type(width) is not int or type(height) is not int
-            or not 2 <= width <= 8192 or not 2 <= height <= 8192):
+    if (
+        type(width) is not int
+        or type(height) is not int
+        or not 2 <= width <= 8192
+        or not 2 <= height <= 8192
+    ):
         raise ValueError("metric depth sampling dimensions are invalid")
     stride = max(1, min(width // 20, height // 15))
     return stride
@@ -34,6 +38,7 @@ def metric_depth_sample_stride(*, width: int, height: int) -> int:
 @dataclass(frozen=True)
 class DepthProjectionCalibration:
     """Pinhole intrinsics and explicit no-return meaning, bounded before pixel allocation."""
+
     width: int
     height: int
     horizontal_fov_rad: float
@@ -57,10 +62,17 @@ class DepthProjectionCalibration:
     #   None：不返回业务数据。
     def __post_init__(self) -> None:
         metric_depth_sample_stride(width=self.width, height=self.height)
-        if any(isinstance(v, bool) or not isinstance(v, int | float)
-               or not -sys.float_info.max <= v <= sys.float_info.max
-               for v in (self.horizontal_fov_rad, self.minimum_depth_m,
-                         self.maximum_depth_m, self.confidence)):
+        if any(
+            isinstance(v, bool)
+            or not isinstance(v, int | float)
+            or not -sys.float_info.max <= v <= sys.float_info.max
+            for v in (
+                self.horizontal_fov_rad,
+                self.minimum_depth_m,
+                self.maximum_depth_m,
+                self.confidence,
+            )
+        ):
             raise ValueError("depth calibration requires finite numeric values")
         if self.width * self.height > 4_194_304:
             raise ValueError("depth image pixel budget exceeded")
@@ -75,25 +87,33 @@ class DepthProjectionCalibration:
         if not 0.0 < self.confidence <= 1.0:
             raise ValueError("projection confidence must be in (0, 1]")
         if type(self.no_return_mode) is not str or self.no_return_mode not in {
-            "unknown", "gazebo-far-clip"
+            "unknown",
+            "gazebo-far-clip",
         }:
             raise ValueError("depth no-return semantics are invalid")
         explicit = (self.fx_pixels, self.fy_pixels, self.cx_pixels, self.cy_pixels)
         if any(value is not None for value in explicit):
-            if any(isinstance(v, bool) or not isinstance(v, int | float)
-                   or not -sys.float_info.max <= v <= sys.float_info.max for v in explicit):
+            if any(
+                isinstance(v, bool)
+                or not isinstance(v, int | float)
+                or not -sys.float_info.max <= v <= sys.float_info.max
+                for v in explicit
+            ):
                 raise ValueError("depth intrinsics must be complete and finite")
-            if (min(self.fx_pixels, self.fy_pixels) <= 0
-                    or not 0 <= self.cx_pixels < self.width
-                    or not 0 <= self.cy_pixels < self.height):
+            if (
+                min(self.fx_pixels, self.fy_pixels) <= 0
+                or not 0 <= self.cx_pixels < self.width
+                or not 0 <= self.cy_pixels < self.height
+            ):
                 raise ValueError("depth intrinsics are outside the calibrated image")
         if self.tile_count > 250_000:
             raise ValueError("depth output ray budget exceeded")
         fx, fy, cx, cy = self.intrinsics
         horizontal = max(cx, self.width - 1 - cx) / fx
         vertical = max(cy, self.height - 1 - cy) / fy
-        if not math.isfinite(self.maximum_depth_m**2 * (
-                1. + horizontal * horizontal + vertical * vertical)):
+        if not math.isfinite(
+            self.maximum_depth_m**2 * (1.0 + horizontal * horizontal + vertical * vertical)
+        ):
             raise ValueError("depth intrinsics exceed finite projection geometry")
 
     # 功能：
@@ -131,9 +151,12 @@ class DepthProjectionCalibration:
     #   payload：校准内容身份字典。
     @property
     def identity_payload(self) -> dict:
-        payload = {**asdict(self), "intrinsics_pixels": self.intrinsics,
-                "pixel_format": "little-endian-axial-float32",
-                "reduction": DEPTH_REDUCTION_SEMANTICS}
+        payload = {
+            **asdict(self),
+            "intrinsics_pixels": self.intrinsics,
+            "pixel_format": "little-endian-axial-float32",
+            "reduction": DEPTH_REDUCTION_SEMANTICS,
+        }
         return payload
 
     # 功能：
@@ -151,6 +174,7 @@ class DepthProjectionCalibration:
 @dataclass(frozen=True)
 class ProjectedDepthFrame:
     """Reduced metric rays with measured source coverage; no full-frustum free-space claim."""
+
     samples: tuple[RawRangeSample, ...]
     source_pixel_count: int
     valid_pixel_count: int
@@ -176,11 +200,16 @@ class ProjectedDepthFrame:
 #   calibration：已验证的光学及量程配置。
 # 输出：
 #   samples：校准米制射线列表。
-def project_float32_depth_image(*, data: bytes, row_step_bytes: int,
-                               calibration: DepthProjectionCalibration) -> list[RawRangeSample]:
-    samples = list(project_metric_depth_frame(
-        data=data, row_step_bytes=row_step_bytes, calibration=calibration,
-    ).samples)
+def project_float32_depth_image(
+    *, data: bytes, row_step_bytes: int, calibration: DepthProjectionCalibration
+) -> list[RawRangeSample]:
+    samples = list(
+        project_metric_depth_frame(
+            data=data,
+            row_step_bytes=row_step_bytes,
+            calibration=calibration,
+        ).samples
+    )
     return samples
 
 
@@ -195,7 +224,10 @@ def project_float32_depth_image(*, data: bytes, row_step_bytes: int,
 # 输出：
 #   result：校准射线、全图像素计数、有效像素数和校准摘要。
 def project_metric_depth_frame(
-    *, data: bytes, row_step_bytes: int, calibration: DepthProjectionCalibration,
+    *,
+    data: bytes,
+    row_step_bytes: int,
+    calibration: DepthProjectionCalibration,
 ) -> ProjectedDepthFrame:
     if not isinstance(calibration, DepthProjectionCalibration):
         raise ValueError("depth projection requires calibrated optics")
@@ -221,22 +253,32 @@ def project_metric_depth_frame(
     if NATIVE_DEPTH_AVAILABLE:
         pixels, valid_pixels = project_native_depth(data, row_step_bytes, calibration)
         fx, fy, center_x, center_y = calibration.intrinsics
-        samples = tuple(RawRangeSample(
-            direction_sensor=Vector3(x=1., y=(center_x-col)/fx, z=(center_y-row)/fy),
-            range_m=distance, hit=hit, confidence=calibration.confidence,
-        ) for row, col, distance, hit in pixels)
+        samples = tuple(
+            RawRangeSample(
+                direction_sensor=Vector3(x=1.0, y=(center_x - col) / fx, z=(center_y - row) / fy),
+                range_m=distance,
+                hit=hit,
+                confidence=calibration.confidence,
+            )
+            for row, col, distance, hit in pixels
+        )
         if not samples:
             raise ValueError("depth image contains no calibrated metric samples")
-        return ProjectedDepthFrame(samples, calibration.width * calibration.height,
-                                   valid_pixels, calibration.sha256)
+        return ProjectedDepthFrame(
+            samples, calibration.width * calibration.height, valid_pixels, calibration.sha256
+        )
 
     # Portable reference for hosts without the exact native depth extension.
     # The input view respects byte strides and excludes row padding. Float64
     # geometry prevents overflow when squaring corrupted finite float32 data.
     import numpy as np
 
-    depth = np.ndarray((calibration.height, calibration.width), dtype="<f4",
-                       buffer=data, strides=(row_step_bytes, 4)).astype(np.float64)
+    depth = np.ndarray(
+        (calibration.height, calibration.width),
+        dtype="<f4",
+        buffer=data,
+        strides=(row_step_bytes, 4),
+    ).astype(np.float64)
     fx, fy, center_x, center_y = calibration.intrinsics
     horizontal = (center_x - np.arange(calibration.width)) / fx
     vertical = (center_y - np.arange(calibration.height)) / fy
@@ -249,8 +291,8 @@ def project_metric_depth_frame(
         valid &= depth < far - 1e-5
     # Invalid or no-return depth never participates in geometry arithmetic.
     # This also avoids overflow/NaN warnings from corrupted finite float32 data.
-    measured_depth = np.where(valid & finite, np.minimum(depth, far), 0.)
-    radial_squared = measured_depth**2 * (1. + horizontal[None, :]**2 + vertical[:, None]**2)
+    measured_depth = np.where(valid & finite, np.minimum(depth, far), 0.0)
+    radial_squared = measured_depth**2 * (1.0 + horizontal[None, :] ** 2 + vertical[:, None] ** 2)
     hit = valid & finite & (radial_squared < far * far) & (depth < far - 1e-5)
     hit_cost = np.where(hit, radial_squared, np.inf)
     stride = calibration.sample_stride_pixels
@@ -265,8 +307,9 @@ def project_metric_depth_frame(
     # 功能：一次归约全部完整及边缘区块，避免逐块 NumPy 调用反复释放/争抢 GIL。
     # 输入：与原图同形状的数值矩阵；输出：按原行列顺序的每块最小值，不填充虚构像素。
     def tile_minimum(values):
-        return np.minimum.reduceat(np.minimum.reduceat(values, row_starts, axis=0),
-                                   col_starts, axis=1)
+        return np.minimum.reduceat(
+            np.minimum.reduceat(values, row_starts, axis=0), col_starts, axis=1
+        )
 
     minimum_hit = tile_minimum(hit_cost)
     has_hit = np.isfinite(minimum_hit)
@@ -276,8 +319,11 @@ def project_metric_depth_frame(
     # 全局行优先索引与旧 argmin 的块内行优先并列规则一致；无效块使用严格超界哨兵。
     pixel_count = calibration.width * calibration.height
     indices = np.arange(pixel_count).reshape(calibration.height, calibration.width)
-    candidates = np.where(np.isfinite(costs)
-        & (costs == minimum_cost[tile_rows[:, None], tile_cols[None, :]]), indices, pixel_count)
+    candidates = np.where(
+        np.isfinite(costs) & (costs == minimum_cost[tile_rows[:, None], tile_cols[None, :]]),
+        indices,
+        pixel_count,
+    )
     selected = tile_minimum(candidates).ravel().tolist()
     hit_values = minimum_hit.ravel().tolist()
     samples = []
@@ -286,14 +332,18 @@ def project_metric_depth_frame(
             continue
         row, col = divmod(index, calibration.width)
         is_hit = math.isfinite(value)
-        samples.append(RawRangeSample(
-            direction_sensor=Vector3(x=1.0, y=float(horizontal[col]), z=float(vertical[row])),
-            range_m=math.sqrt(value) if is_hit else far,
-            hit=is_hit, confidence=calibration.confidence,
-        ))
+        samples.append(
+            RawRangeSample(
+                direction_sensor=Vector3(x=1.0, y=float(horizontal[col]), z=float(vertical[row])),
+                range_m=math.sqrt(value) if is_hit else far,
+                hit=is_hit,
+                confidence=calibration.confidence,
+            )
+        )
     valid_pixels = int(np.count_nonzero(valid))
     if not samples:
         raise ValueError("depth image contains no calibrated metric samples")
-    result = ProjectedDepthFrame(tuple(samples), calibration.width * calibration.height,
-                                 valid_pixels, calibration.sha256)
+    result = ProjectedDepthFrame(
+        tuple(samples), calibration.width * calibration.height, valid_pixels, calibration.sha256
+    )
     return result

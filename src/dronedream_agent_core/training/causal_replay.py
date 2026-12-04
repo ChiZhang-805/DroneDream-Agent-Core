@@ -13,9 +13,9 @@ from pathlib import Path
 
 from dronedream_plugin_sdk.protocol import copy_json, decode_json
 
-from ..local_policy_training import LocalPolicyObservation, LocalPolicyTrainingSample
 from ..plugin_files import check_plain_plugin_path, read_plugin_file
 from ..plugin_values import plugin_json_value
+from ..policy_training import LocalPolicyObservation, LocalPolicyTrainingSample
 from .mission_groups import SPATIAL_SPLIT_CONTRACT, MissionGroupManifest, mission_group_evidence
 
 CAUSAL_SPLIT_CONTRACT = SPATIAL_SPLIT_CONTRACT
@@ -47,8 +47,10 @@ def validate_split_sources(training, validation, manifest: MissionGroupManifest)
     manifest = MissionGroupManifest.model_validate(manifest.model_dump())
     sets, identities = [], []
     for rows in (training, validation):
-        if not rows or any(not isinstance(row, LocalPolicyObservation)
-                           or row.temporal_evidence is None for row in rows):
+        if not rows or any(
+            not isinstance(row, LocalPolicyObservation) or row.temporal_evidence is None
+            for row in rows
+        ):
             raise ValueError("CAUSAL_SPLIT_SOURCE_PROVENANCE_REQUIRED")
         streams = {row.temporal_evidence.stream_id for row in rows}
         if streams - manifest.groups.keys():
@@ -91,18 +93,30 @@ def bind_source_group_metrics(metrics: dict, groups) -> dict:
 #   manifest：带实际路线证据的来源分组清单。
 # 输出：
 #   hashes：五个成功完整写入文件的字节摘要映射。
-def export_replay_bundle(output: Path, *, training, validation, training_history,
-                         validation_history, manifest: MissionGroupManifest) -> dict[str, str]:
+def export_replay_bundle(
+    output: Path,
+    *,
+    training,
+    validation,
+    training_history,
+    validation_history,
+    manifest: MissionGroupManifest,
+) -> dict[str, str]:
     for filename in REPLAY_FILES.values():
         target = output / filename
         check_plain_plugin_path(target)
         if target.exists():
             raise FileExistsError(target)
     manifest = MissionGroupManifest.model_validate(manifest.model_dump())
-    validate_split_sources([*training, *training_history], [*validation, *validation_history],
-                           manifest)
-    rows_by_name = dict(training_replay=training, validation_replay=validation,
-        training_observations=training_history, validation_observations=validation_history)
+    validate_split_sources(
+        [*training, *training_history], [*validation, *validation_history], manifest
+    )
+    rows_by_name = dict(
+        training_replay=training,
+        validation_replay=validation,
+        training_observations=training_history,
+        validation_observations=validation_history,
+    )
     hashes = {}
     total_bytes = 0
     for name, filename in REPLAY_FILES.items():
@@ -114,12 +128,19 @@ def export_replay_bundle(output: Path, *, training, validation, training_history
                 if index >= MAX_REPLAY_RECORDS:
                     raise ValueError("CAUSAL_REPLAY_RECORD_LIMIT")
                 content = (row.model_dump_json() + "\n").encode("utf-8")
-                limit = MAX_REPLAY_MANIFEST_BYTES if name == "stream_groups" else (
-                    MAX_REPLAY_RECORD_BYTES)
+                limit = (
+                    MAX_REPLAY_MANIFEST_BYTES
+                    if name == "stream_groups"
+                    else (MAX_REPLAY_RECORD_BYTES)
+                )
                 decode_json(content, limit=limit)
-                contract = (MissionGroupManifest if name == "stream_groups" else
-                            LocalPolicyObservation if name.endswith("observations") else
-                            LocalPolicyTrainingSample)
+                contract = (
+                    MissionGroupManifest
+                    if name == "stream_groups"
+                    else LocalPolicyObservation
+                    if name.endswith("observations")
+                    else LocalPolicyTrainingSample
+                )
                 contract.model_validate_json(content, strict=True)
                 file_bytes += len(content)
                 total_bytes += len(content)
@@ -143,9 +164,12 @@ def read_bound_replay(paths: dict[str, Path], receipt: dict) -> dict[str, bytes]
     if not isinstance(paths, dict) or not isinstance(receipt, dict):
         raise ValueError("CAUSAL_REFINEMENT_REQUIRES_BOUND_REPLAY_AND_HOLDOUT")
     expected = receipt.get("replay_artifact_sha256")
-    if (receipt.get("split_contract") != CAUSAL_SPLIT_CONTRACT
-            or not isinstance(expected, dict) or set(expected) != set(REPLAY_FILES)
-            or set(paths) != set(REPLAY_FILES)):
+    if (
+        receipt.get("split_contract") != CAUSAL_SPLIT_CONTRACT
+        or not isinstance(expected, dict)
+        or set(expected) != set(REPLAY_FILES)
+        or set(paths) != set(REPLAY_FILES)
+    ):
         raise ValueError("CAUSAL_REFINEMENT_REQUIRES_BOUND_REPLAY_AND_HOLDOUT")
     contents = {}
     remaining = MAX_REPLAY_TOTAL_BYTES
@@ -167,10 +191,15 @@ def read_bound_replay(paths: dict[str, Path], receipt: dict) -> dict[str, bytes]
 #   manifest：重新验证的路线分组清单。
 #   groups：训练及留出实际涉及的独立路线组。
 def decode_replay(contents: dict[str, bytes]):
-    if (not isinstance(contents, dict) or set(contents) != set(REPLAY_FILES)
-            or any(not isinstance(value, bytes) or len(value) > MAX_REPLAY_FILE_BYTES
-                   for value in contents.values())
-            or sum(len(value) for value in contents.values()) > MAX_REPLAY_TOTAL_BYTES):
+    if (
+        not isinstance(contents, dict)
+        or set(contents) != set(REPLAY_FILES)
+        or any(
+            not isinstance(value, bytes) or len(value) > MAX_REPLAY_FILE_BYTES
+            for value in contents.values()
+        )
+        or sum(len(value) for value in contents.values()) > MAX_REPLAY_TOTAL_BYTES
+    ):
         raise ValueError("CAUSAL_REPLAY_BUNDLE_INVALID")
     decode_json(contents["stream_groups"], limit=MAX_REPLAY_MANIFEST_BYTES)
     manifest = MissionGroupManifest.model_validate_json(contents["stream_groups"])
@@ -189,7 +218,9 @@ def decode_replay(contents: dict[str, bytes]):
         decoded[name] = rows
     groups = validate_split_sources(
         [*decoded["training_replay"], *decoded["training_observations"]],
-        [*decoded["validation_replay"], *decoded["validation_observations"]], manifest)
+        [*decoded["validation_replay"], *decoded["validation_observations"]],
+        manifest,
+    )
     return decoded, manifest, groups
 
 
@@ -205,10 +236,15 @@ def require_unseen_validation(receipt: dict, validation_groups: set[str]) -> Non
         raise ValueError("CAUSAL_WARMSTART_CURRENT_SPLIT_PROVENANCE_REQUIRED")
     metrics = receipt.get("metrics")
     training = metrics.get("training_groups") if isinstance(metrics, dict) else None
-    if (receipt.get("split_contract") != CAUSAL_SPLIT_CONTRACT
-            or not isinstance(training, list) or not training
-            or any(not isinstance(group, str) or len(group) != 64
-                   or set(group) - set("0123456789abcdef") for group in training)):
+    if (
+        receipt.get("split_contract") != CAUSAL_SPLIT_CONTRACT
+        or not isinstance(training, list)
+        or not training
+        or any(
+            not isinstance(group, str) or len(group) != 64 or set(group) - set("0123456789abcdef")
+            for group in training
+        )
+    ):
         raise ValueError("CAUSAL_WARMSTART_CURRENT_SPLIT_PROVENANCE_REQUIRED")
     if set(training) & validation_groups:
         raise ValueError("CAUSAL_WARMSTART_ALREADY_TRAINED_ON_VALIDATION")
@@ -225,17 +261,28 @@ def protected_validation_groups(receipt: dict) -> set[str]:
         raise ValueError("TRAINING_COLLECTION_REQUIRES_CURRENT_HELD_OUT_GROUPS")
     metrics = receipt.get("metrics")
     groups = metrics.get("validation_groups") if isinstance(metrics, dict) else None
-    if (receipt.get("split_contract") != CAUSAL_SPLIT_CONTRACT
-            or not isinstance(groups, list) or not groups
-            or any(not isinstance(g, str) or len(g) != 64
-                   or set(g) - set("0123456789abcdef") for g in groups)):
+    if (
+        receipt.get("split_contract") != CAUSAL_SPLIT_CONTRACT
+        or not isinstance(groups, list)
+        or not groups
+        or any(
+            not isinstance(g, str) or len(g) != 64 or set(g) - set("0123456789abcdef")
+            for g in groups
+        )
+    ):
         raise ValueError("TRAINING_COLLECTION_REQUIRES_CURRENT_HELD_OUT_GROUPS")
     ancestors = metrics.get("historical_validation_groups", [])
     has_parent = bool(receipt.get("initial_policy_sha256") or receipt.get("encoder_initialization"))
-    if (has_parent and "historical_validation_groups" not in metrics
-            or not isinstance(ancestors, list) or len(ancestors) > 10_000
-            or any(type(group) is not str or len(group) != 64
-                   or set(group) - set("0123456789abcdef") for group in ancestors)):
+    if (
+        has_parent
+        and "historical_validation_groups" not in metrics
+        or not isinstance(ancestors, list)
+        or len(ancestors) > 10_000
+        or any(
+            type(group) is not str or len(group) != 64 or set(group) - set("0123456789abcdef")
+            for group in ancestors
+        )
+    ):
         raise ValueError("TRAINING_COLLECTION_REQUIRES_ANCESTRAL_HELD_OUT_GROUPS")
     protected = set(groups) | set(ancestors)
     return protected
@@ -260,8 +307,7 @@ def prepare_rollout_config(config, held_out_groups):
             raise ValueError("TRAINING_ROLLOUT_ASSET_CHANGED:" + name)
         if name == "route":
             route = content
-    split = mission_group_evidence(route, hashes["semantic"],
-                                   expected_route_sha256=hashes["route"])
+    split = mission_group_evidence(route, hashes["semantic"], expected_route_sha256=hashes["route"])
     blocked = set(actual.get("held_out_route_groups", [])) | set(held_out_groups)
     if split.group_sha256 in blocked:
         raise ValueError("TRAINING_ROLLOUT_USES_HELD_OUT_SPATIAL_ROUTE")

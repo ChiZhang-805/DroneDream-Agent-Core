@@ -14,56 +14,56 @@ from importlib.util import resolve_name
 from pathlib import Path
 
 from dronedream_agent_core.decision_dataset import audit_records, file_digest, read_records
-from dronedream_agent_core.decision_state_adapter import decision_digest
-from dronedream_agent_core.laya_uav_training import verify_package
+from dronedream_agent_core.decision_state import decision_digest
+from dronedream_agent_core.laya_training import verify_package
 
 CODE = (
     "src/dronedream_agent_core/decision_shadow.py",
-    "src/dronedream_agent_core/decision_state_adapter.py",
+    "src/dronedream_agent_core/decision_state.py",
     "src/dronedream_agent_core/decision_dataset.py",
-    "src/dronedream_agent_core/decision_label_evidence.py",
-    "src/dronedream_agent_core/laya_uav_training.py",
-    "src/dronedream_agent_core/local_stage_decision_port.py",
-    "src/dronedream_agent_core/decision_runtime_adapter.py",
-    "src/dronedream_agent_core/decision_native_capture.py",
-    "src/dronedream_agent_core/uav_decision_student.py",
-    "scripts/train_laya_uav.py",
-    "scripts/prepare_decision_contract_smoke.py",
-    "scripts/collect_decision_replay.py",
+    "src/dronedream_agent_core/label_evidence.py",
+    "src/dronedream_agent_core/laya_training.py",
+    "src/dronedream_agent_core/stage_port.py",
+    "src/dronedream_agent_core/navigation_adapter.py",
+    "src/dronedream_agent_core/decision_capture.py",
+    "src/dronedream_agent_core/decision_student.py",
+    "scripts/train_laya.py",
+    "scripts/prepare_smoke.py",
+    "scripts/collect_replay.py",
     "scripts/decision_pipeline.py",
-    "scripts/verify_laya_roundtrip.py",
-    "scripts/benchmark_laya_cpu.py",
-    "scripts/train_decision_student.py",
-    "scripts/assemble_decision_corpus.py",
-    "scripts/merge_decision_corpora.py",
-    "scripts/audit_decision_candidates.py",
-    "scripts/benchmark_decision_student.py",
-    "tests/test_decision_v2.py",
-    "tests/test_stage_decision_port.py",
-    "tests/test_decision_runtime_adapter.py",
-    "tests/test_decision_label_evidence.py",
+    "scripts/verify_laya.py",
+    "scripts/benchmark_laya.py",
+    "scripts/train_student.py",
+    "scripts/assemble_decisions.py",
+    "scripts/merge_corpora.py",
+    "scripts/audit_candidates.py",
+    "scripts/benchmark_student.py",
+    "tests/test_choices.py",
+    "tests/test_stage_port.py",
+    "tests/test_navigation_adapter.py",
+    "tests/test_label_evidence.py",
     "tests/test_decision_student.py",
     "tests/test_decision_assembly.py",
-    "tests/test_decision_input_evidence.py",
-    "tests/test_decision_collection_teacher.py",
-    "tests/test_decision_dynamic_context.py",
-    "tests/test_decision_native_capture.py",
-    "tests/test_decision_option_order.py",
+    "tests/test_input_evidence.py",
+    "tests/test_collection_teacher.py",
+    "tests/test_dynamic_context.py",
+    "tests/test_decision_capture.py",
+    "tests/test_decision_order.py",
     "tests/test_decision_distillation.py",
     "tests/decision_goal_fixture.py",
-    "tests/test_decision_stage_control.py",
-    "tests/test_decision_stage_label.py",
-    "tests/test_decision_stage_wait.py",
+    "tests/test_stage_control.py",
+    "tests/test_stage_label.py",
+    "tests/test_decision_wait.py",
     "tests/test_decision_pipeline.py",
-    "tests/test_decision_layout_lineage.py",
-    "tests/test_decision_replan_evidence.py",
-    "tests/test_decision_observation_recovery.py",
-    "tests/test_decision_stage_recovery.py",
-    "tests/test_decision_route_teacher.py",
-    "tests/test_decision_scene_topology.py",
-    "scripts/prepare_decision_native_scene.py",
-    "scripts/prepare_decision_topology_suite.py",
-    "docs/LAYA_UAV_COMPLETE_IMPLEMENTATION_PLAN.md",
+    "tests/test_layout_lineage.py",
+    "tests/test_replan_evidence.py",
+    "tests/test_observation_recovery.py",
+    "tests/test_decision_recovery.py",
+    "tests/test_route_teacher.py",
+    "tests/test_scene_topology.py",
+    "scripts/prepare_corridor.py",
+    "scripts/prepare_topology.py",
+    "docs/laya-plan.md",
     "training/laya/bootstrap.sh",
     "training/laya/requirements.txt",
     "training/laya/run.sh",
@@ -197,7 +197,7 @@ def main():
     ):
         report["remaining"].append("COMPLETE_TRAINING_SMOKE_NOT_VERIFIED")
     expected_names = {p.name for p in (root / "src/dronedream_agent_core").glob("decision_*.py")}
-    expected_names.update(("train_laya_uav.py", "laya_uav_training.py"))
+    expected_names.update(("train_laya.py", "laya_training.py"))
     if set(identity.get("code_sha256", {})) != expected_names:
         report["remaining"].append("TRAINING_SMOKE_SOURCE_MANIFEST_INCOMPLETE")
     for name, expected in identity.get("code_sha256", {}).items():
@@ -205,7 +205,7 @@ def main():
             continue
         source = (
             root / "scripts" / name
-            if name == "train_laya_uav.py"
+            if name == "train_laya.py"
             else (root / "src/dronedream_agent_core" / name)
         )
         if file_digest(source) != expected:

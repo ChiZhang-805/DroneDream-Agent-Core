@@ -12,7 +12,7 @@ from dronedream_agent_core.contracts import StrictModel, VehicleAsset
 from dronedream_agent_core.preferred_airspace import PreferredAirspace
 
 from .asset_interpretation import _read_bound_json
-from .asset_runtime_resolver import resolve_versioned_map, resolve_versioned_vehicle
+from .asset_resolver import resolve_versioned_map, resolve_versioned_vehicle
 from .storage import AppStore
 
 

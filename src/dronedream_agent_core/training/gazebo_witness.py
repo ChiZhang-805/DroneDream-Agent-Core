@@ -11,7 +11,7 @@ import time
 from itertools import islice
 
 from ..contracts import RuntimeLocalSafetyObservation, Vector3
-from ..simulation_dynamic_obstacles import (
+from ..dynamic_obstacles import (
     dynamic_observation,
     dynamic_positions,
     simulation_velocity,

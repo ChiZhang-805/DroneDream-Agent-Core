@@ -1,9 +1,10 @@
 """Bounded account/request-isolated progress mailbox for desktop polling."""
+
 import threading
 import time
 from collections import OrderedDict
 
-from dronedream_agent_core.mission_map_refinement import MapObservationPending
+from dronedream_agent_core.mission_refinement import MapObservationPending
 from dronedream_agent_core.model_harness.progress import progress_sink
 
 
@@ -46,25 +47,54 @@ class PreparationProgress:
                     return
                 job["sequence"] += 1
                 job["updated"] = time.monotonic()
-                job["events"].append({"sequence": job["sequence"], "stage": stage[:64], "zh": zh[:700], "en": en[:1000], "elapsed_ms": round((job["updated"] - started) * 1000)})
+                job["events"].append(
+                    {
+                        "sequence": job["sequence"],
+                        "stage": stage[:64],
+                        "zh": zh[:700],
+                        "en": en[:1000],
+                        "elapsed_ms": round((job["updated"] - started) * 1000),
+                    }
+                )
                 job["events"] = job["events"][-128:]
 
         token = progress_sink.set(emit)
         try:
-            emit("assets", "开始核对所选地图、无人机、账户与任务约束；当前阶段不会启动飞行。", "Checking selected map, aircraft, account and mission constraints. This stage does not start a flight.")
+            emit(
+                "assets",
+                "开始核对所选地图、无人机、账户与任务约束；当前阶段不会启动飞行。",
+                (
+                    'Checking selected map, aircraft, account and mission constraints. '
+                    'This stage does not start a flight.'
+                ),
+            )
             result = operation()
-            emit("ready", "规划处理已返回，正在整理正式回复。", "Planning returned; preparing the final reply.")
+            emit(
+                "ready",
+                "规划处理已返回，正在整理正式回复。",
+                "Planning returned; preparing the final reply.",
+            )
             with self._lock:
                 job["state"] = "completed"
             return result
         except MapObservationPending:
-            emit("map_refinement_pending", "已保留地图复查进度，正在等待补充观察。",
-                 "Map inspection progress is retained; an additional observation is needed.")
+            emit(
+                "map_refinement_pending",
+                "已保留地图复查进度，正在等待补充观察。",
+                "Map inspection progress is retained; an additional observation is needed.",
+            )
             with self._lock:
                 job["state"] = "awaiting_observation"
             raise
         except Exception:
-            emit("failed", "当前阶段未能完成；具体原因将显示在正式错误或追问中。", "This stage could not complete; the final error or clarification will explain the issue.")
+            emit(
+                "failed",
+                "当前阶段未能完成；具体原因将显示在正式错误或追问中。",
+                (
+                    'This stage could not complete; the final error or clarification will '
+                    'explain the issue.'
+                ),
+            )
             with self._lock:
                 job["state"] = "failed"
             raise
@@ -82,4 +112,7 @@ class PreparationProgress:
             job = self._jobs.get(key)
             if job is None or time.monotonic() - job["updated"] > 3 * 3600:
                 return {"state": "pending", "events": []}
-            return {"state": job["state"], "events": [dict(event) for event in job["events"] if event["sequence"] > after]}
+            return {
+                "state": job["state"],
+                "events": [dict(event) for event in job["events"] if event["sequence"] > after],
+            }

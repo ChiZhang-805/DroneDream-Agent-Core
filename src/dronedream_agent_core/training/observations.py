@@ -6,13 +6,13 @@ from pathlib import Path
 
 from dronedream_plugin_sdk.protocol import copy_json, decode_json
 
-from ..control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..expert_routing import requested_navigation_expert
+from ..feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..feature_encoders import RealtimeFeatureSnapshot, parse_realtime_control_input
 from ..hashing import sha256_json
-from ..local_expert_harness import requested_navigation_expert
-from ..local_policy_port import compile_local_policy_features
-from ..local_policy_training import LocalPolicyObservation
 from ..plugin_files import read_plugin_file
-from ..realtime_feature_encoders import RealtimeFeatureSnapshot, parse_realtime_control_input
+from ..policy_port import compile_local_policy_features
+from ..policy_training import LocalPolicyObservation
 from ..simulation_teacher import teacher_input_deadline
 
 
@@ -90,9 +90,11 @@ def compile_training_input(snapshot: dict, *, now_unix_ms: int):
     if not isinstance(context, dict) or not isinstance(context.get("task"), dict):
         raise TrainingObservationError("TRAINING_INPUT_TASK_CONTEXT_INVALID")
     task = context["task"]
-    if (task.get("local_navigation_output_mode") != "normalized-body-velocity"
-            or not task.get("control_session_id")
-            or snapshot.get("authorized_candidate_paths")):
+    if (
+        task.get("local_navigation_output_mode") != "normalized-body-velocity"
+        or not task.get("control_session_id")
+        or snapshot.get("authorized_candidate_paths")
+    ):
         raise TrainingObservationError("TRAINING_INPUT_MUST_BE_CONTINUOUS_SENSOR_CONTROL")
     features, fresh, deadline = parse_realtime_control_input(
         snapshot.get("realtime_feature_snapshot"), now_unix_ms=now_unix_ms
@@ -100,9 +102,12 @@ def compile_training_input(snapshot: dict, *, now_unix_ms: int):
     if not fresh or deadline <= now_unix_ms:
         raise TrainingObservationError("TRAINING_INPUT_SENSOR_EVIDENCE_EXPIRED")
     batch = compile_local_policy_features(snapshot, include_candidate_features=False)
-    if (not batch.realtime_features_ready or batch.temporal_evidence is None
-            or batch.pilot_control_limits is None
-            or batch.control_feature_contract_sha256 != CURRENT_POLICY_FEATURE_CONTRACT_SHA256):
+    if (
+        not batch.realtime_features_ready
+        or batch.temporal_evidence is None
+        or batch.pilot_control_limits is None
+        or batch.control_feature_contract_sha256 != CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+    ):
         raise TrainingObservationError("TRAINING_INPUT_CURRENT_FEATURES_REQUIRED")
     observation = LocalPolicyObservation(
         temporal_evidence=batch.temporal_evidence,
@@ -190,12 +195,16 @@ class PreparedTrainingInput:
             raise ValueError("TRAINING_PREPARED_REQUEST_INVALID")
         if sha256_json(request) != self.request_sha256:
             raise ValueError("PX4_TRAINING_PREPARED_INPUT_CHANGED")
-        if (sha256_json(self.sample) != self._sample_sha256
-                or sha256_json(self.features) != self._features_sha256):
+        if (
+            sha256_json(self.sample) != self._sample_sha256
+            or sha256_json(self.features) != self._features_sha256
+        ):
             raise ValueError("PX4_TRAINING_PREPARED_STATE_CHANGED")
         _validate_clock(request.get("valid_until_unix_ms"))
-        if (request["valid_until_unix_ms"] <= now_unix_ms
-                or teacher_input_deadline(self.features, now_ms=now_unix_ms) <= now_unix_ms):
+        if (
+            request["valid_until_unix_ms"] <= now_unix_ms
+            or teacher_input_deadline(self.features, now_ms=now_unix_ms) <= now_unix_ms
+        ):
             raise TrainingObservationError("TRAINING_INPUT_SENSOR_EVIDENCE_EXPIRED")
         # Neither visual attachment nor a caller can mutate retained history.
         sample = self.sample.model_copy(deep=True)

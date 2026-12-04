@@ -4,11 +4,11 @@ import base64
 import hashlib
 from pathlib import Path
 
-from ..latest_inference_worker import LatestInferenceWorker
-from ..local_policy_packages import load_local_policy_package
+from ..inference_worker import LatestInferenceWorker
 from ..plugin_files import read_plugin_file
-from ..visual_control_input import forward_rgb_tensor
-from ..visual_encoding_input import freeze_visual_input
+from ..policy_packages import load_local_policy_package
+from ..rgb_tensor import forward_rgb_tensor
+from ..visual_input import freeze_visual_input
 from .visual_lineage import VisualInputContract
 
 
@@ -31,9 +31,7 @@ class FrozenVisualEncoder:
             raise ValueError("TRAINING_VISUAL_ENCODER_MISSING")
         content = read_plugin_file(path, limit=256 * 1024 * 1024)
         self.sha256 = hashlib.sha256(content).hexdigest()
-        artifact = next(
-            a for a in package.manifest.artifacts if a.role == "perception-encoder"
-        )
+        artifact = next(a for a in package.manifest.artifacts if a.role == "perception-encoder")
         if self.sha256 != artifact.sha256:
             raise ValueError("TRAINING_VISUAL_ENCODER_CHANGED_DURING_LOAD")
         self._initialize(content, artifact.input_names, artifact.output_names)
@@ -82,10 +80,15 @@ class FrozenVisualEncoder:
         inputs = self.session.get_inputs()
         expected = [1, 3, self.manifest.visual_height, self.manifest.visual_width]
         # 原有图允许动态批次，实际始终送入单张图；静态维度不相容仍须拒绝。
-        if (len(inputs) != 1 or inputs[0].type != "tensor(float)"
-                or len(inputs[0].shape) != 4
-                or any(isinstance(actual, int) and actual != wanted
-                       for actual, wanted in zip(inputs[0].shape, expected, strict=True))):
+        if (
+            len(inputs) != 1
+            or inputs[0].type != "tensor(float)"
+            or len(inputs[0].shape) != 4
+            or any(
+                isinstance(actual, int) and actual != wanted
+                for actual, wanted in zip(inputs[0].shape, expected, strict=True)
+            )
+        ):
             raise ValueError("TRAINING_VISUAL_ENCODER_INPUT_INVALID")
         self.input_contract = VisualInputContract.from_manifest(
             self.manifest, self.sha256
@@ -123,9 +126,8 @@ class FrozenVisualEncoder:
         if (
             not isinstance(output, np.ndarray)
             or output.dtype != np.dtype(np.float32)
-            or output.shape not in {
-                (self.manifest.visual_feature_count,), (1, self.manifest.visual_feature_count)
-            }
+            or output.shape
+            not in {(self.manifest.visual_feature_count,), (1, self.manifest.visual_feature_count)}
             or not np.isfinite(output).all()
         ):
             raise ValueError("TRAINING_VISUAL_ENCODER_OUTPUT_INVALID")
@@ -141,8 +143,11 @@ class FrozenVisualEncoder:
     # 输出：
     #   source：不可变的像素与预处理身份，不附加观测时效或动作权限。
     def _source(self, media):
-        if (not isinstance(media, (list, tuple)) or len(media) != 1
-                or not isinstance(media[0], dict)):
+        if (
+            not isinstance(media, (list, tuple))
+            or len(media) != 1
+            or not isinstance(media[0], dict)
+        ):
             raise ValueError("TRAINING_FORWARD_CAMERA_REQUIRED")
         item = dict(media[0])
         encoded = item.get("model_rgb_bytes")
@@ -200,8 +205,9 @@ class FrozenVisualEncoder:
         source = self._source(media)
         future = self._worker.cached(source.key)
         # Offline readback is synchronous and starts no background worker.
-        digest, features = (future.result(timeout=.25) if future is not None
-                            else self._encode_source(source))
+        digest, features = (
+            future.result(timeout=0.25) if future is not None else self._encode_source(source)
+        )
         if digest != source.source_sha256:
             raise ValueError("TRAINING_VISUAL_PREFETCH_IDENTITY_MISMATCH")
         payload = observation.model_dump(mode="json")

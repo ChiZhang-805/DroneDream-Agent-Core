@@ -20,13 +20,48 @@ from dronedream_agent_core.hashing import sha256_json
 def case(tmp_path):
     store = AppStore(tmp_path)
     calls = []
+
     class Port:
         def call(self, **kwargs):
             calls.append(kwargs)
             ids = kwargs["input_artifact"]["required_source_ids"]
-            return SimpleNamespace(artifact=AssetUnderstanding(summary="地图解析", items=[{"source_id": key, "explanation": f"说明{key}"} for key in ids], limitations=["动态障碍需实时感知"]), record=SimpleNamespace(model_dump=lambda **_: {"call_id": f"call-{len(calls)}"}))
-    source = {"kind": "map", "asset_id": "test-map", "content_sha256": "a" * 64, "required_source_ids": ["a", "b", "c"], "facts": {"coordinate_frame": "map_enu", "nodes": [{"node_id": key, "semantic": "room"} for key in ["a", "b", "c"]], "edges": [{"edge_id": "ab", "from_node": "a", "to_node": "b"}], "named_entities": {"room-a": "a", "room-b": "b", "room-c": "c"}}}
-    options = {"source": source, "scope": {"owner_account_id": "test"}, "locale": "zh-CN", "connection": ModelConnection(selection_id="kimi", provider="kimi", model_id="kimi-k2.6", api_key="not-persisted", base_url="https://example.test", api_style="chat-completions", capability_id="model.kimi", source="default"), "port": Port()}
+            return SimpleNamespace(
+                artifact=AssetUnderstanding(
+                    summary="地图解析",
+                    items=[{"source_id": key, "explanation": f"说明{key}"} for key in ids],
+                    limitations=["动态障碍需实时感知"],
+                ),
+                record=SimpleNamespace(model_dump=lambda **_: {"call_id": f"call-{len(calls)}"}),
+            )
+
+    source = {
+        "kind": "map",
+        "asset_id": "test-map",
+        "content_sha256": "a" * 64,
+        "required_source_ids": ["a", "b", "c"],
+        "facts": {
+            "coordinate_frame": "map_enu",
+            "nodes": [{"node_id": key, "semantic": "room"} for key in ["a", "b", "c"]],
+            "edges": [{"edge_id": "ab", "from_node": "a", "to_node": "b"}],
+            "named_entities": {"room-a": "a", "room-b": "b", "room-c": "c"},
+        },
+    }
+    options = {
+        "source": source,
+        "scope": {"owner_account_id": "test"},
+        "locale": "zh-CN",
+        "connection": ModelConnection(
+            selection_id="kimi",
+            provider="kimi",
+            model_id="kimi-k2.6",
+            api_key="not-persisted",
+            base_url="https://example.test",
+            api_style="chat-completions",
+            capability_id="model.kimi",
+            source="default",
+        ),
+        "port": Port(),
+    }
     yield AssetInterpretationService(store), options, calls
     store.close()
 
@@ -104,8 +139,25 @@ def test_exact_bundle_reuse_requires_no_model_budget(case, tmp_path, monkeypatch
     key = sha256_json({"source": sha256_json(source), "locale": "zh-CN", "prompt": prompt})
     root = tmp_path / "bundled_interpretations"
     root.mkdir()
-    understanding = {"summary": "发布地图知识", "items": [{"source_id": item, "explanation": item} for item in source["required_source_ids"]], "limitations": []}
-    (root / f"{key}.json").write_text(json.dumps({"source_sha256": sha256_json(source), "locale": "zh-CN", "prompt_sha256": prompt, "understanding": understanding, "output_sha256": sha256_json(understanding)}), encoding="utf-8")
+    understanding = {
+        "summary": "发布地图知识",
+        "items": [
+            {"source_id": item, "explanation": item} for item in source["required_source_ids"]
+        ],
+        "limitations": [],
+    }
+    (root / f"{key}.json").write_text(
+        json.dumps(
+            {
+                "source_sha256": sha256_json(source),
+                "locale": "zh-CN",
+                "prompt_sha256": prompt,
+                "understanding": understanding,
+                "output_sha256": sha256_json(understanding),
+            }
+        ),
+        encoding="utf-8",
+    )
     result = service.interpret(**options, remaining_calls=0)
     assert result["reuse_mode"] == "bundled" and calls == []
     assert service.interpret(**options, remaining_calls=0)["reuse_mode"] == "exact"

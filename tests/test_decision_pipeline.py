@@ -8,8 +8,8 @@ def test_bundle_runs_every_allowlisted_test():
     names = bundled_tests(CODE)
     assert len(names) == len(set(names))
     assert set(names) == {n for n in CODE if n.startswith("tests/test_")}
-    assert "tests/test_decision_stage_wait.py" in names
-    assert "tests/test_decision_input_evidence.py" in names
+    assert "tests/test_decision_wait.py" in names
+    assert "tests/test_input_evidence.py" in names
     assert "tests/decision_goal_fixture.py" not in names
 
 

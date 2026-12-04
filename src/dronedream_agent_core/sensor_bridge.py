@@ -48,13 +48,21 @@ class MetricRangeSensorBridge:
     #   maximum_sensor_offset_m：安装原点相对机体中心的最大距离，单位米。
     # 输出：
     #   None：不返回业务数据。
-    def __init__(self, mount: CalibratedRangeSensorMount, *, minimum_samples: int = 8,
-                 maximum_sensor_offset_m: float = 2.0) -> None:
+    def __init__(
+        self,
+        mount: CalibratedRangeSensorMount,
+        *,
+        minimum_samples: int = 8,
+        maximum_sensor_offset_m: float = 2.0,
+    ) -> None:
         if type(minimum_samples) is not int or not 1 <= minimum_samples <= 250_000:
             raise ValueError("minimum samples must be positive")
         try:
-            if (type(maximum_sensor_offset_m) not in (int, float)
-                    or not math.isfinite(maximum_sensor_offset_m) or maximum_sensor_offset_m <= 0):
+            if (
+                type(maximum_sensor_offset_m) not in (int, float)
+                or not math.isfinite(maximum_sensor_offset_m)
+                or maximum_sensor_offset_m <= 0
+            ):
                 raise ValueError("maximum sensor offset must be positive")
         except OverflowError as error:
             raise ValueError("maximum sensor offset must be positive") from error
@@ -100,7 +108,7 @@ class MetricRangeSensorBridge:
         rays: list[RangeRayObservation] = []
         # 大扫描同样使用有界小批次，不因提高传感器分辨率创建巨型临时数组。
         for start in range(0, len(scan.samples), 1024):
-            batch = scan.samples[start:start + 1024]
+            batch = scan.samples[start : start + 1024]
             directions = []
             for sample in batch:
                 if not mount.minimum_range_m <= sample.range_m <= mount.maximum_range_m:
@@ -111,10 +119,16 @@ class MetricRangeSensorBridge:
                     raise ValueError("PERCEPTION_RAY_DIRECTION_ZERO")
                 directions.append(tuple(component / norm for component in raw_direction))
             # 不合并两个姿态矩阵；保留安装旋转、机体旋转、米制距离的原运算顺序。
-            body_directions = rotate_vectors(mount.orientation_body_from_sensor,
-                                             np.asarray(directions, dtype=np.float64))
-            world_directions = rotate_vectors(scan.body_orientation_world_from_body, body_directions)
-            endpoints = np.asarray(origin) + world_directions * np.asarray([s.range_m for s in batch])[:, None]
+            body_directions = rotate_vectors(
+                mount.orientation_body_from_sensor, np.asarray(directions, dtype=np.float64)
+            )
+            world_directions = rotate_vectors(
+                scan.body_orientation_world_from_body, body_directions
+            )
+            endpoints = (
+                np.asarray(origin)
+                + world_directions * np.asarray([s.range_m for s in batch])[:, None]
+            )
             for sample, endpoint in zip(batch, endpoints.tolist(), strict=True):
                 rays.append(
                     RangeRayObservation(

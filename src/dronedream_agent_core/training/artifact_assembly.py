@@ -17,23 +17,23 @@ from pydantic import Field, model_validator
 
 from dronedream_plugin_sdk.protocol import copy_json, decode_json
 
-from ..asset_package_storage import publish_asset_directory
+from ..asset_storage import publish_asset_directory
 from ..contracts import StrictModel
-from ..control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..expert_routing import NAVIGATION_EXPERT_ROLES
+from ..feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
 from ..hashing import sha256_json
-from ..local_expert_harness import NAVIGATION_EXPERT_ROLES
-from ..local_policy_packages import (
+from ..plugin_files import check_plain_plugin_path, read_plugin_file
+from ..policy_packages import (
     LocalPolicyPackageManifest,
     PolicyArtifactRole,
     Sha256,
     load_local_policy_package,
 )
-from ..local_vision_training import (
+from ..vision_training import (
     LOCAL_VISION_ARCHITECTURE,
     LOCAL_VISION_EMBEDDING_SUPERVISION,
     LOCAL_VISION_SPLIT_METHOD,
 )
-from ..plugin_files import check_plain_plugin_path, read_plugin_file
 from .causal_replay import REPLAY_FILES
 from .mission_groups import SPATIAL_SPLIT_CONTRACT
 from .policy_packaging import REQUIRED_RECURRENT_ENSEMBLE_ROLES
@@ -42,6 +42,7 @@ from .visual_lineage import VisualInputContract, require_matching_visual_input
 
 class ExpertArtifactSource(StrictModel):
     """Explicit weight/receipt pair; paths are supplied, never discovered by filename guesses."""
+
     role: PolicyArtifactRole
     artifact_path: Path
     training_receipt_path: Path
@@ -50,6 +51,7 @@ class ExpertArtifactSource(StrictModel):
 
 class CompleteEnsembleRecipe(StrictModel):
     """Complete current-role manifest plus independent provenance for every model artifact."""
+
     manifest: LocalPolicyPackageManifest
     sources: list[ExpertArtifactSource] = Field(min_length=10, max_length=10)
 
@@ -80,8 +82,13 @@ class CompleteEnsembleRecipe(StrictModel):
             raise ValueError("ENSEMBLE_ARTIFACT_OUTPUT_NAMES_MUST_BE_CANONICAL")
         # 旧包仍可由诊断读取器识别，但新完整飞行包必须显式输入运动状态，不能沿用缺输入的负载图。
         payload = next(a for a in manifest.artifacts if a.role == "payload-dynamics-adapter")
-        if set(payload.input_names) != {"payload_features", "maneuver_features", "payload_history",
-                                        "state_history", "history_mask"}:
+        if set(payload.input_names) != {
+            "payload_features",
+            "maneuver_features",
+            "payload_history",
+            "state_history",
+            "history_mask",
+        }:
             raise ValueError("ENSEMBLE_PAYLOAD_REQUIRES_CURRENT_MOTION_INPUT")
         return self
 
@@ -204,11 +211,14 @@ def _object_field(receipt: dict, field: str) -> dict:
 # 输出：
 #   groups：按训练、验证顺序排列的两个分组摘要集合。
 def expert_spatial_groups(role, receipt):
-    if receipt.get('purpose') in ('frozen-precision-heading-composition', 'frozen-navigation-heading-composition'):
-        from .precision_heading_lineage import composition_role, composition_spatial_groups
+    if receipt.get("purpose") in (
+        "frozen-precision-heading-composition",
+        "frozen-navigation-heading-composition",
+    ):
+        from .heading_lineage import composition_role, composition_spatial_groups
 
         if composition_role(receipt) != role:
-            raise ValueError('HEADING_LINEAGE_ROLE_MISMATCH')
+            raise ValueError("HEADING_LINEAGE_ROLE_MISMATCH")
         return composition_spatial_groups(receipt)
     field = "dataset_split_method" if "advisors" in receipt else "split_contract"
     if receipt.get(field) != SPATIAL_SPLIT_CONTRACT:
@@ -221,33 +231,42 @@ def expert_spatial_groups(role, receipt):
             raise ValueError("ENSEMBLE_SPATIAL_GROUP_IDENTITIES_MISSING")
         groups.append(set(values))
     if role in NAVIGATION_EXPERT_ROLES:
-        historical = metrics.get('historical_validation_groups', [])
-        has_ancestor = bool(receipt.get('initial_policy_sha256')
-                            or receipt.get('encoder_initialization'))
-        if (has_ancestor and 'historical_validation_groups' not in metrics
-                or type(historical) is not list or len(historical) > 10000
-                or not all(_hash(value) for value in historical)
-                or len(set(historical)) != len(historical)):
-            raise ValueError('ENSEMBLE_ANCESTRAL_VALIDATION_SOURCES_INVALID')
+        historical = metrics.get("historical_validation_groups", [])
+        has_ancestor = bool(
+            receipt.get("initial_policy_sha256") or receipt.get("encoder_initialization")
+        )
+        if (
+            has_ancestor
+            and "historical_validation_groups" not in metrics
+            or type(historical) is not list
+            or len(historical) > 10000
+            or not all(_hash(value) for value in historical)
+            or len(set(historical)) != len(historical)
+        ):
+            raise ValueError("ENSEMBLE_ANCESTRAL_VALIDATION_SOURCES_INVALID")
         groups[1].update(historical)
     if groups[0] & groups[1]:
         raise ValueError("ENSEMBLE_SPATIAL_GROUPS_OVERLAP")
-    if role == 'risk-critic':
-        diagnostics = receipt.get('selection_diagnostic_sources', [])
+    if role == "risk-critic":
+        diagnostics = receipt.get("selection_diagnostic_sources", [])
         if type(diagnostics) is not list or len(diagnostics) > 16:
-            raise ValueError('ENSEMBLE_SELECTION_DIAGNOSTICS_INVALID')
+            raise ValueError("ENSEMBLE_SELECTION_DIAGNOSTICS_INVALID")
         seen = set()
         for source in diagnostics:
-            if (type(source) is not dict or not _hash(source.get('dataset_receipt_sha256'))
-                    or source['dataset_receipt_sha256'] in seen
-                    or type(source.get('groups')) is not list or not source['groups']
-                    or len(source['groups']) > 10000
-                    or not all(_hash(value) for value in source['groups'])
-                    or len(set(source['groups'])) != len(source['groups'])):
-                raise ValueError('ENSEMBLE_SELECTION_DIAGNOSTICS_INVALID')
-            seen.add(source['dataset_receipt_sha256'])
+            if (
+                type(source) is not dict
+                or not _hash(source.get("dataset_receipt_sha256"))
+                or source["dataset_receipt_sha256"] in seen
+                or type(source.get("groups")) is not list
+                or not source["groups"]
+                or len(source["groups"]) > 10000
+                or not all(_hash(value) for value in source["groups"])
+                or len(set(source["groups"])) != len(source["groups"])
+            ):
+                raise ValueError("ENSEMBLE_SELECTION_DIAGNOSTICS_INVALID")
+            seen.add(source["dataset_receipt_sha256"])
             # 已知训练来源仍只属于训练集合；其余诊断来源均不得用于未来独立准入。
-            groups[1].update(set(source['groups']) - groups[0])
+            groups[1].update(set(source["groups"]) - groups[0])
     return groups
 
 
@@ -275,7 +294,7 @@ def validate_expert_training_receipt(role: str, digest: str, receipt: dict, mani
     if receipt.get("issue_codes"):
         raise ValueError("ENSEMBLE_TRAINING_RECEIPT_HAS_FAILURES")
     if manifest.heading_context_for_role(role) is not None:
-        from .precision_heading_lineage import validate_precision_composition_receipt
+        from .heading_lineage import validate_precision_composition_receipt
 
         validate_precision_composition_receipt(digest, receipt, manifest, role=role)
         return
@@ -315,25 +334,35 @@ def validate_expert_training_receipt(role: str, digest: str, receipt: dict, mani
         if not isinstance(inputs, dict) or not inputs or not all(_hash(v) for v in inputs.values()):
             raise ValueError("ENSEMBLE_NAVIGATION_INPUT_IDENTITIES_MISSING")
         replay = receipt.get("replay_artifact_sha256")
-        if (not isinstance(replay, dict) or set(replay) != set(REPLAY_FILES)
-                or not all(_hash(v) for v in replay.values())):
+        if (
+            not isinstance(replay, dict)
+            or set(replay) != set(REPLAY_FILES)
+            or not all(_hash(v) for v in replay.values())
+        ):
             raise ValueError("ENSEMBLE_NAVIGATION_BOUND_REPLAY_MISSING")
     elif role == "risk-critic":
-        if receipt.get('embedded_input_transform') is not None:
+        if receipt.get("embedded_input_transform") is not None:
             from .risk_nearfield import nearfield_descriptor
 
-            transform = receipt['embedded_input_transform']
-            if (type(transform) is not dict
-                    or transform != nearfield_descriptor(transform.get('distance_m'),
-                                                         transform.get('position_uncertainty_floor_m'))
-                    or transform['sensor_contract_sha256'] != manifest.sensor_contract_sha256
-                    or not _hash(receipt.get('unwrapped_model_sha256'))):
-                raise ValueError('ENSEMBLE_ACTION_RISK_TRANSFORM_IDENTITY_MISMATCH')
-            if 'position_uncertainty_floor_m' in transform:
-                teacher = _object_field(receipt, 'teacher_config')
-                if (teacher.get('position_uncertainty_m') != transform['position_uncertainty_floor_m']
-                        or receipt.get('monotonic_localization_uncertainty', False) is not False):
-                    raise ValueError('ENSEMBLE_ACTION_RISK_POSITION_RESERVE_MISMATCH')
+            transform = receipt["embedded_input_transform"]
+            if (
+                type(transform) is not dict
+                or transform
+                != nearfield_descriptor(
+                    transform.get("distance_m"), transform.get("position_uncertainty_floor_m")
+                )
+                or transform["sensor_contract_sha256"] != manifest.sensor_contract_sha256
+                or not _hash(receipt.get("unwrapped_model_sha256"))
+            ):
+                raise ValueError("ENSEMBLE_ACTION_RISK_TRANSFORM_IDENTITY_MISMATCH")
+            if "position_uncertainty_floor_m" in transform:
+                teacher = _object_field(receipt, "teacher_config")
+                if (
+                    teacher.get("position_uncertainty_m")
+                    != transform["position_uncertainty_floor_m"]
+                    or receipt.get("monotonic_localization_uncertainty", False) is not False
+                ):
+                    raise ValueError("ENSEMBLE_ACTION_RISK_POSITION_RESERVE_MISMATCH")
         if (
             receipt.get("purpose") != "native-action-risk-offline-training"
             or receipt.get("model_sha256") != digest
@@ -445,14 +474,19 @@ def assemble_complete_ensemble(
             validate_embedded_graph(
                 data, input_names=artifact.input_names, output_names=artifact.output_names
             )
-            if source.role == 'risk-critic':
+            if source.role == "risk-critic":
                 from .risk_nearfield import validate_nearfield_graph
 
-                validate_nearfield_graph(data, receipt.get('embedded_input_transform'),
-                                         recipe.manifest.sensor_contract_sha256)
-                from .risk_uncertainty_monotonicity import validate_uncertainty_graph
+                validate_nearfield_graph(
+                    data,
+                    receipt.get("embedded_input_transform"),
+                    recipe.manifest.sensor_contract_sha256,
+                )
+                from .risk_monotonicity import validate_uncertainty_graph
 
-                validate_uncertainty_graph(data, receipt.get('monotonic_localization_uncertainty', False))
+                validate_uncertainty_graph(
+                    data, receipt.get("monotonic_localization_uncertainty", False)
+                )
             (staging / artifact.relative_path).write_bytes(data)
             receipt_name = f"training-evidence/{source.role}.json"
             (staging / receipt_name).write_bytes(receipt_bytes)
@@ -465,7 +499,7 @@ def assemble_complete_ensemble(
             recipe.manifest.model_dump_json(indent=2), encoding="utf-8"
         )
         package = load_local_policy_package(staging)
-        from ..local_policy_port import OnnxLocalPolicyBackend
+        from ..policy_port import OnnxLocalPolicyBackend
 
         backend = OnnxLocalPolicyBackend(package, execution_providers=["CPUExecutionProvider"])
         try:

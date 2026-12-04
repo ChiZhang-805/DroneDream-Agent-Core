@@ -7,9 +7,9 @@ from pathlib import Path
 
 from dronedream_plugin_sdk.protocol import decode_json
 
-from ..local_expert_harness import NAVIGATION_EXPERT_ROLES
-from ..local_policy_training import LocalPolicyObservation, parse_training_samples
+from ..expert_routing import NAVIGATION_EXPERT_ROLES
 from ..plugin_files import check_plain_plugin_path, read_plugin_file
+from ..policy_training import LocalPolicyObservation, parse_training_samples
 from .causal_replay import MAX_REPLAY_FILE_BYTES, MAX_REPLAY_TOTAL_BYTES
 from .demonstrations import DemonstrationCorpus, validate_demonstration_splits
 from .evidence_files import decode_evidence_rows
@@ -17,7 +17,7 @@ from .evidence_publication import publish_evidence_bytes, write_evidence_object
 from .mission_groups import MissionGroupManifest, merge_mission_group_manifests
 from .visual_lineage import verify_visual_split
 
-SPLITS = ('training', 'validation', 'test')
+SPLITS = ("training", "validation", "test")
 
 
 # 功能：
@@ -30,41 +30,54 @@ SPLITS = ('training', 'validation', 'test')
 def verify_assembled_control_data(directory: Path, expected_sha256: str):
     directory = directory.absolute()
     check_plain_plugin_path(directory)
-    receipt_path = directory / 'assembly-receipt.json'
+    receipt_path = directory / "assembly-receipt.json"
     receipt_bytes = _bound(receipt_path, expected_sha256, 4 * 1024 * 1024)
     receipt = decode_json(receipt_bytes, limit=4 * 1024 * 1024)
-    names = {'stream-groups.json'} | {
-        f'{split}-{suffix}' for split in SPLITS
-        for suffix in ('replay.jsonl', 'observations.jsonl', 'visual-receipt.json')}
-    if (type(receipt) is not dict
-            or receipt.get('schema_version') != 'dronedream.control-shard-assembly.v1'
-            or type(receipt.get('file_sha256')) is not dict
-            or set(receipt['file_sha256']) != names
-            or receipt.get('weights_trained') is not False
-            or receipt.get('qualified_for_flight') is not False):
-        raise ValueError('CONTROL_TRANSFER_RECEIPT_INVALID')
+    names = {"stream-groups.json"} | {
+        f"{split}-{suffix}"
+        for split in SPLITS
+        for suffix in ("replay.jsonl", "observations.jsonl", "visual-receipt.json")
+    }
+    if (
+        type(receipt) is not dict
+        or receipt.get("schema_version") != "dronedream.control-shard-assembly.v1"
+        or type(receipt.get("file_sha256")) is not dict
+        or set(receipt["file_sha256"]) != names
+        or receipt.get("weights_trained") is not False
+        or receipt.get("qualified_for_flight") is not False
+    ):
+        raise ValueError("CONTROL_TRANSFER_RECEIPT_INVALID")
     # 只允许这十份已绑定输入和回执；多出来的旧目录、脚本或数据不能静默混入。
-    expected_names = names | {'assembly-receipt.json'}
+    expected_names = names | {"assembly-receipt.json"}
     seen = set()
     for path in directory.iterdir():
         if path.name not in expected_names:
-            raise ValueError('CONTROL_TRANSFER_UNLISTED_PATH:' + path.name)
+            raise ValueError("CONTROL_TRANSFER_UNLISTED_PATH:" + path.name)
         check_plain_plugin_path(path)
         if not path.is_file():
-            raise ValueError('CONTROL_TRANSFER_FILE_REQUIRED:' + path.name)
+            raise ValueError("CONTROL_TRANSFER_FILE_REQUIRED:" + path.name)
         seen.add(path.name)
     if seen != expected_names:
-        raise ValueError('CONTROL_TRANSFER_FILE_MISSING')
+        raise ValueError("CONTROL_TRANSFER_FILE_MISSING")
     total_bytes = 0
     for name in sorted(names):
-        content = _bound(directory / name, receipt['file_sha256'][name],
-                         min(MAX_REPLAY_FILE_BYTES, MAX_REPLAY_TOTAL_BYTES - total_bytes))
+        content = _bound(
+            directory / name,
+            receipt["file_sha256"][name],
+            min(MAX_REPLAY_FILE_BYTES, MAX_REPLAY_TOTAL_BYTES - total_bytes),
+        )
         total_bytes += len(content)
     # 不把一次完整性检查当成文件永久锁定；训练入口仍须重新读取并校验自身输入。
     _bound(receipt_path, expected_sha256, 4 * 1024 * 1024)
-    report = dict(schema_version='dronedream.control-transfer-verification.v1',
-                  verified=True, assembly_sha256=expected_sha256, data_files=len(names),
-                  data_bytes=total_bytes, weights_trained=False, qualified_for_flight=False)
+    report = dict(
+        schema_version="dronedream.control-transfer-verification.v1",
+        verified=True,
+        assembly_sha256=expected_sha256,
+        data_files=len(names),
+        data_bytes=total_bytes,
+        weights_trained=False,
+        qualified_for_flight=False,
+    )
     return report
 
 
@@ -75,11 +88,11 @@ def verify_assembled_control_data(directory: Path, expected_sha256: str):
 # 输出：
 #   content：通过身份核验的同一份字节，下游不重新打开路径。
 def _bound(path, digest, limit):
-    if type(digest) is not str or len(digest) != 64 or set(digest) - set('0123456789abcdef'):
-        raise ValueError('CONTROL_ASSEMBLY_DIGEST_INVALID')
+    if type(digest) is not str or len(digest) != 64 or set(digest) - set("0123456789abcdef"):
+        raise ValueError("CONTROL_ASSEMBLY_DIGEST_INVALID")
     content = read_plugin_file(path, limit=limit)
     if hashlib.sha256(content).hexdigest() != digest:
-        raise ValueError('CONTROL_ASSEMBLY_SOURCE_CHANGED:' + path.name)
+        raise ValueError("CONTROL_ASSEMBLY_SOURCE_CHANGED:" + path.name)
     return content
 
 
@@ -91,21 +104,35 @@ def _bound(path, digest, limit):
 # 输出：
 #   content、receipt：可逐段重验的组合字节与组合回执。
 def compose_visual_shards(contents, receipts, feature_count):
-    if (type(contents) is not list or type(receipts) is not list
-            or not 1 <= len(contents) <= 64 or len(contents) != len(receipts)
-            or any(type(part) is not bytes for part in contents)
-            or any(type(item) is not dict or type(item.get('sample_count')) is not int
-                   or item['sample_count'] < 1 for item in receipts)
-            or sum(map(len, contents)) > MAX_REPLAY_FILE_BYTES):
-        raise ValueError('CONTROL_ASSEMBLY_VISUAL_PARTS_INVALID')
-    content = b''.join(contents)
-    receipt = dict(schema_version='dronedream.visual-shard-composition.v1',
+    if (
+        type(contents) is not list
+        or type(receipts) is not list
+        or not 1 <= len(contents) <= 64
+        or len(contents) != len(receipts)
+        or any(type(part) is not bytes for part in contents)
+        or any(
+            type(item) is not dict
+            or type(item.get("sample_count")) is not int
+            or item["sample_count"] < 1
+            for item in receipts
+        )
+        or sum(map(len, contents)) > MAX_REPLAY_FILE_BYTES
+    ):
+        raise ValueError("CONTROL_ASSEMBLY_VISUAL_PARTS_INVALID")
+    content = b"".join(contents)
+    receipt = dict(
+        schema_version="dronedream.visual-shard-composition.v1",
         output_sha256=hashlib.sha256(content).hexdigest(),
-        sample_count=sum(item.get('sample_count', 0) for item in receipts if type(item) is dict),
+        sample_count=sum(item.get("sample_count", 0) for item in receipts if type(item) is dict),
         qualification_granted=False,
-        segments=[dict(byte_length=len(part), encoding_receipt=item)
-                  for part, item in zip(contents, receipts, strict=True)])
-    verify_visual_split(content, json.dumps(receipt, allow_nan=False).encode(), feature_count=feature_count)
+        segments=[
+            dict(byte_length=len(part), encoding_receipt=item)
+            for part, item in zip(contents, receipts, strict=True)
+        ],
+    )
+    verify_visual_split(
+        content, json.dumps(receipt, allow_nan=False).encode(), feature_count=feature_count
+    )
     return content, receipt
 
 
@@ -129,83 +156,101 @@ def assemble_control_shards(inventory_path: Path, output: Path, *, feature_count
         raise FileExistsError(output)
     inventory_bytes = read_plugin_file(inventory_path, limit=4 * 1024 * 1024)
     inventory = decode_json(inventory_bytes, limit=4 * 1024 * 1024)
-    if (type(inventory) is not dict
-            or inventory.get('schema_version') != 'dronedream.control-preparation-inventory.v1'
-            or type(inventory.get('shards')) is not list or not 3 <= len(inventory['shards']) <= 64):
-        raise ValueError('CONTROL_ASSEMBLY_INVENTORY_INVALID')
+    if (
+        type(inventory) is not dict
+        or inventory.get("schema_version") != "dronedream.control-preparation-inventory.v1"
+        or type(inventory.get("shards")) is not list
+        or not 3 <= len(inventory["shards"]) <= 64
+    ):
+        raise ValueError("CONTROL_ASSEMBLY_INVENTORY_INVALID")
     collected = {name: dict(data=[], history=[], receipts=[], manifests=[]) for name in SPLITS}
     total_bytes, raw_bytes, visual_identity = 0, 0, None
-    for shard in inventory['shards']:
-        if type(shard) is not dict or shard.get('split') not in SPLITS:
-            raise ValueError('CONTROL_ASSEMBLY_SPLIT_INVALID')
-        split, directory = shard['split'], Path(shard['directory'])
-        expected = shard['file_sha256']
-        if type(expected) is not dict or set(expected) != {'raw', 'encoded', 'history', 'groups'}:
-            raise ValueError('CONTROL_ASSEMBLY_CONTENT_BINDING_INVALID')
-        receipt_bytes = _bound(directory / f'{split}-visual-receipt.json',
-                              shard['visual_receipt_sha256'], 4 * 1024 * 1024)
+    for shard in inventory["shards"]:
+        if type(shard) is not dict or shard.get("split") not in SPLITS:
+            raise ValueError("CONTROL_ASSEMBLY_SPLIT_INVALID")
+        split, directory = shard["split"], Path(shard["directory"])
+        expected = shard["file_sha256"]
+        if type(expected) is not dict or set(expected) != {"raw", "encoded", "history", "groups"}:
+            raise ValueError("CONTROL_ASSEMBLY_CONTENT_BINDING_INVALID")
+        receipt_bytes = _bound(
+            directory / f"{split}-visual-receipt.json",
+            shard["visual_receipt_sha256"],
+            4 * 1024 * 1024,
+        )
         encoded = decode_json(receipt_bytes, limit=4 * 1024 * 1024)
-        if type(encoded) is not dict or encoded.get('source_policy_data_sha256') != expected['raw']:
-            raise ValueError('CONTROL_ASSEMBLY_ORIGINAL_LABEL_BINDING_INVALID')
+        if type(encoded) is not dict or encoded.get("source_policy_data_sha256") != expected["raw"]:
+            raise ValueError("CONTROL_ASSEMBLY_ORIGINAL_LABEL_BINDING_INVALID")
         parts = {}
-        for name, filename in [('raw', f'{split}.jsonl'), ('encoded', f'{split}-visual.jsonl'),
-                               ('history', f'{split}-observations.jsonl'), ('groups', 'stream-groups.json')]:
+        for name, filename in [
+            ("raw", f"{split}.jsonl"),
+            ("encoded", f"{split}-visual.jsonl"),
+            ("history", f"{split}-observations.jsonl"),
+            ("groups", "stream-groups.json"),
+        ]:
             # 原标签仅用于比对且不会导出，独立限制其累计字节；不能把原标签与
             # 编码标签重复计入输出预算，导致仍可被训练入口读取的数据提前被拒绝。
-            consumed = raw_bytes if name == 'raw' else total_bytes
-            parts[name] = _bound(directory / filename, expected[name],
-                                 min(MAX_REPLAY_FILE_BYTES, MAX_REPLAY_TOTAL_BYTES - consumed))
-            if name == 'raw':
+            consumed = raw_bytes if name == "raw" else total_bytes
+            parts[name] = _bound(
+                directory / filename,
+                expected[name],
+                min(MAX_REPLAY_FILE_BYTES, MAX_REPLAY_TOTAL_BYTES - consumed),
+            )
+            if name == "raw":
                 raw_bytes += len(parts[name])
             else:
                 total_bytes += len(parts[name])
-        contract = verify_visual_split(parts['encoded'], receipt_bytes, feature_count=feature_count)
-        originals = parse_training_samples(parts['raw'])
-        encoded_samples = parse_training_samples(parts['encoded'])
+        contract = verify_visual_split(parts["encoded"], receipt_bytes, feature_count=feature_count)
+        originals = parse_training_samples(parts["raw"])
+        encoded_samples = parse_training_samples(parts["encoded"])
         # 视觉推理只允许替换特征向量，不能借重新编码改写教师动作、来源或时序标签。
         if len(originals) != len(encoded_samples) or any(
-            original.model_dump(exclude={'visual_features'}) != encoded_row.model_dump(exclude={'visual_features'})
+            original.model_dump(exclude={"visual_features"})
+            != encoded_row.model_dump(exclude={"visual_features"})
             for original, encoded_row in zip(originals, encoded_samples, strict=True)
         ):
-            raise ValueError('CONTROL_ASSEMBLY_ENCODING_CHANGED_SUPERVISION')
+            raise ValueError("CONTROL_ASSEMBLY_ENCODING_CHANGED_SUPERVISION")
         del originals, encoded_samples
-        del parts['raw']
+        del parts["raw"]
         if visual_identity is not None and contract != visual_identity:
-            raise ValueError('CONTROL_ASSEMBLY_VISUAL_IDENTITY_MISMATCH')
-        if contract.perception_encoder_sha256 != inventory.get('visual_encoder_sha256'):
-            raise ValueError('CONTROL_ASSEMBLY_INDEX_ENCODER_MISMATCH')
+            raise ValueError("CONTROL_ASSEMBLY_VISUAL_IDENTITY_MISMATCH")
+        if contract.perception_encoder_sha256 != inventory.get("visual_encoder_sha256"):
+            raise ValueError("CONTROL_ASSEMBLY_INDEX_ENCODER_MISMATCH")
         visual_identity = contract
         # 原数据必须完整换行；串接不修补截断、不排序改变因果顺序。
-        for name in ('encoded', 'history'):
-            if not parts[name] or not parts[name].endswith(b'\n'):
-                raise ValueError('CONTROL_ASSEMBLY_INCOMPLETE_SHARD')
-        group = MissionGroupManifest.model_validate_json(parts['groups'])
+        for name in ("encoded", "history"):
+            if not parts[name] or not parts[name].endswith(b"\n"):
+                raise ValueError("CONTROL_ASSEMBLY_INCOMPLETE_SHARD")
+        group = MissionGroupManifest.model_validate_json(parts["groups"])
         selected = collected[split]
-        selected['data'].append(parts['encoded'])
-        selected['history'].append(parts['history'])
-        selected['receipts'].append(encoded)
-        selected['manifests'].append(group)
-    if any(not collected[name]['data'] for name in SPLITS):
-        raise ValueError('CONTROL_ASSEMBLY_REQUIRES_THREE_SPLITS')
+        selected["data"].append(parts["encoded"])
+        selected["history"].append(parts["history"])
+        selected["receipts"].append(encoded)
+        selected["manifests"].append(group)
+    if any(not collected[name]["data"] for name in SPLITS):
+        raise ValueError("CONTROL_ASSEMBLY_REQUIRES_THREE_SPLITS")
     outputs, corpora, groups, counts = {}, {}, [], {}
     for split, item in collected.items():
-        data, receipt = compose_visual_shards(item['data'], item['receipts'], feature_count)
-        history_content = b''.join(item['history'])
+        data, receipt = compose_visual_shards(item["data"], item["receipts"], feature_count)
+        history_content = b"".join(item["history"])
         if len(history_content) > MAX_REPLAY_FILE_BYTES:
-            raise ValueError('CONTROL_ASSEMBLY_HISTORY_TOO_LARGE')
+            raise ValueError("CONTROL_ASSEMBLY_HISTORY_TOO_LARGE")
         samples = parse_training_samples(data)
         # JSON 严格模式允许按合同重建嵌套数据类；Python strict 模式会误要求
         # pilot_control_limits 已是数据类实例，而磁盘上的合法值只能是 JSON 对象。
-        history = [LocalPolicyObservation.model_validate_json(json.dumps(row, allow_nan=False), strict=True)
-                   for row in decode_evidence_rows(history_content)]
+        history = [
+            LocalPolicyObservation.model_validate_json(
+                json.dumps(row, allow_nan=False), strict=True
+            )
+            for row in decode_evidence_rows(history_content)
+        ]
         if any(row.temporal_evidence is None for row in [*samples, *history]):
-            raise ValueError('CONTROL_ASSEMBLY_TEMPORAL_SOURCE_REQUIRED')
+            raise ValueError("CONTROL_ASSEMBLY_TEMPORAL_SOURCE_REQUIRED")
         if any(len(row.visual_features) != feature_count for row in samples):
-            raise ValueError('CONTROL_ASSEMBLY_VISUAL_WIDTH_MISMATCH')
-        manifest = merge_mission_group_manifests(*item['manifests'])
+            raise ValueError("CONTROL_ASSEMBLY_VISUAL_WIDTH_MISMATCH")
+        manifest = merge_mission_group_manifests(*item["manifests"])
         streams = {row.temporal_evidence.stream_id for row in [*samples, *history]}
         if streams - manifest.groups.keys():
-            raise ValueError('CONTROL_ASSEMBLY_MISSING_STREAM_GROUP')
+            raise ValueError("CONTROL_ASSEMBLY_MISSING_STREAM_GROUP")
         selected_groups = {stream: manifest.groups[stream] for stream in streams}
         manifest = MissionGroupManifest(groups=selected_groups, evidence=manifest.evidence)
         groups.append(manifest)
@@ -213,41 +258,57 @@ def assemble_control_shards(inventory_path: Path, output: Path, *, feature_count
         for rows in (samples, history):
             identities = [row.temporal_evidence.sample_sha256 for row in rows]
             if len(set(identities)) != len(identities):
-                raise ValueError('CONTROL_ASSEMBLY_DUPLICATE_SOURCE')
+                raise ValueError("CONTROL_ASSEMBLY_DUPLICATE_SOURCE")
         corpora[split] = DemonstrationCorpus(samples, selected_groups, [], {}, history)
         roles, coverage = {}, {}
         for role in NAVIGATION_EXPERT_ROLES:
             try:
-                examples = causal_examples(samples, stream_groups=selected_groups,
-                    navigation_role=role, history_observations=history)
+                examples = causal_examples(
+                    samples,
+                    stream_groups=selected_groups,
+                    navigation_role=role,
+                    history_observations=history,
+                )
                 coverage[role] = control_window_coverage(examples)
                 roles[role] = len(examples)
             except ValueError as error:
-                if str(error) != 'CAUSAL_TRAINING_HAS_NO_COMPLETE_WINDOWS':
+                if str(error) != "CAUSAL_TRAINING_HAS_NO_COMPLETE_WINDOWS":
                     raise
                 roles[role] = 0
                 coverage[role] = control_window_coverage([])
-        counts[split] = dict(samples=len(samples), observations=len(history), windows=roles,
-                             window_coverage=coverage)
-        outputs[f'{split}-replay.jsonl'] = data
-        outputs[f'{split}-observations.jsonl'] = history_content
-        outputs[f'{split}-visual-receipt.json'] = json.dumps(receipt, allow_nan=False).encode()
+        counts[split] = dict(
+            samples=len(samples), observations=len(history), windows=roles, window_coverage=coverage
+        )
+        outputs[f"{split}-replay.jsonl"] = data
+        outputs[f"{split}-observations.jsonl"] = history_content
+        outputs[f"{split}-visual-receipt.json"] = json.dumps(receipt, allow_nan=False).encode()
     for left, right in itertools.combinations(SPLITS, 2):
         validate_demonstration_splits(corpora[left], corpora[right])
     merged = merge_mission_group_manifests(*groups)
-    outputs['stream-groups.json'] = merged.model_dump_json().encode()
+    outputs["stream-groups.json"] = merged.model_dump_json().encode()
     if sum(map(len, outputs.values())) > MAX_REPLAY_TOTAL_BYTES:
-        raise ValueError('CONTROL_ASSEMBLY_TOTAL_TOO_LARGE')
-    missing = [f'{split}:{role}' for split in SPLITS for role, count in counts[split]['windows'].items() if count == 0]
-    report = dict(schema_version='dronedream.control-shard-assembly.v1',
+        raise ValueError("CONTROL_ASSEMBLY_TOTAL_TOO_LARGE")
+    missing = [
+        f"{split}:{role}"
+        for split in SPLITS
+        for role, count in counts[split]["windows"].items()
+        if count == 0
+    ]
+    report = dict(
+        schema_version="dronedream.control-shard-assembly.v1",
         inventory_sha256=hashlib.sha256(inventory_bytes).hexdigest(),
-        visual_input_contract=visual_identity.model_dump(mode='json'), counts=counts,
+        visual_input_contract=visual_identity.model_dump(mode="json"),
+        counts=counts,
         file_sha256={name: hashlib.sha256(data).hexdigest() for name, data in outputs.items()},
-        missing_window_roles=missing, minimum_window_coverage_present=not missing,
-        training_ready=False, weights_trained=False, qualified_for_flight=False)
+        missing_window_roles=missing,
+        minimum_window_coverage_present=not missing,
+        training_ready=False,
+        weights_trained=False,
+        qualified_for_flight=False,
+    )
     # 有窗口只是最低接口条件；样本多样性与独立表现仍需训练方案单独验收。
     output.mkdir(parents=True, exist_ok=False)
     for name, data in outputs.items():
         publish_evidence_bytes(output / name, data, limit=MAX_REPLAY_FILE_BYTES)
-    write_evidence_object(output / 'assembly-receipt.json', report)
+    write_evidence_object(output / "assembly-receipt.json", report)
     return report

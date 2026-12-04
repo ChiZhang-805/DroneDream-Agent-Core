@@ -6,20 +6,21 @@ from ..contracts import (
     RuntimeLocalSafetyCommand,
     RuntimeLocalSafetyObservation,
 )
-from ..control_execution_evidence import ControlApplicationRecord, validate_application_binding
+from ..control_evidence import ControlApplicationRecord, validate_application_binding
 from ..hashing import sha256_json
 from ..plugin_files import check_plain_plugin_path, portable_plugin_path
 from .counterfactual_teacher import CounterfactualTeacher
 from .evidence_files import read_evidence_object
 from .executed_control import executed_training_action
 from .flight_environment import FlightObservation, FlightStep
-from .grounded_teacher_context import copy_grounded_state, grounded_teacher_context
 from .observations import compile_training_observation
 from .policy_exchange import TrainingProposal
+from .teacher_context import copy_grounded_state, teacher_context
 
 
 class GroundedNativeCorrections:
     """Annotate ended native episodes with independent geometry, never during live motion."""
+
     # 功能：
     #   绑定离线回合根目录、独立教师、地图和确切学生权重，初始化单上下文缓存。
     # 输入：
@@ -30,13 +31,22 @@ class GroundedNativeCorrections:
     #   student_policy_sha256：学生策略权重摘要。
     # 输出：
     #   None：不返回业务数据。
-    def __init__(self, episode_root: Path, teacher: CounterfactualTeacher, *,
-                 map_sha256: str, student_policy_sha256: str):
+    def __init__(
+        self,
+        episode_root: Path,
+        teacher: CounterfactualTeacher,
+        *,
+        map_sha256: str,
+        student_policy_sha256: str,
+    ):
         if not isinstance(episode_root, Path):
             raise ValueError("DAGGER_NATIVE_ROOT_INVALID")
         for digest in (map_sha256, student_policy_sha256):
-            if (type(digest) is not str or len(digest) != 64
-                    or any(char not in "0123456789abcdef" for char in digest)):
+            if (
+                type(digest) is not str
+                or len(digest) != 64
+                or any(char not in "0123456789abcdef" for char in digest)
+            ):
                 raise ValueError("DAGGER_NATIVE_IDENTITY_INVALID")
         self.root = episode_root.absolute()
         check_plain_plugin_path(self.root)
@@ -63,7 +73,8 @@ class GroundedNativeCorrections:
             raise ValueError("DAGGER_NATIVE_EPISODE_OUTSIDE_ROOT")
         episode = self.root / name
         terminal, _ = read_evidence_object(
-            episode / "flight/simulation/native-terminal-lifecycle.json")
+            episode / "flight/simulation/native-terminal-lifecycle.json"
+        )
         if (
             terminal.get("terminal_state") != "ON_GROUND"
             or terminal.get("landing_confirmed") is not True
@@ -82,8 +93,14 @@ class GroundedNativeCorrections:
         path = episode / f"transition-{observation.sequence + 1:06d}.json"
         transition, content_digest = read_evidence_object(path, limit=4 * 1024 * 1024)
         # 配置也是上下文条件：加速度边界改变时不能复用按旧边界算出的预测不确定度。
-        key = (sha256_json(observation), content_digest, sha256_json(terminal), sha256_json(reset),
-               sha256_json(self.teacher.config), self.teacher.geometry_sha256)
+        key = (
+            sha256_json(observation),
+            content_digest,
+            sha256_json(terminal),
+            sha256_json(reset),
+            sha256_json(self.teacher.config),
+            self.teacher.geometry_sha256,
+        )
         if key == self._key:
             state = copy_grounded_state(self._state)
             return state
@@ -110,7 +127,8 @@ class GroundedNativeCorrections:
         if compiled.model_dump(exclude=exclude) != observation.sample.model_dump(exclude=exclude):
             raise ValueError("DAGGER_NATIVE_FEATURE_SNAPSHOT_MISMATCH")
         applied, expired = executed_training_action(
-            snapshot, command, application, limits=observation.sample.pilot_control_limits)
+            snapshot, command, application, limits=observation.sample.pilot_control_limits
+        )
         if applied != step.applied_action:
             raise ValueError("DAGGER_NATIVE_APPLIED_ACTION_MISMATCH")
         declared_expired = transition.get("expired_model_proposal_replaced_by_safety_hold", False)
@@ -138,10 +156,18 @@ class GroundedNativeCorrections:
         if not witnesses:
             raise ValueError("DAGGER_NATIVE_INITIAL_WITNESS_MISSING")
         witness = max(witnesses, key=lambda row: row.observed_at_unix_ms)
-        state, context = grounded_teacher_context(
-            observation, snapshot, witness, application, self.teacher,
-            binding={"terminal_receipt_sha256": sha256_json(terminal),
-                     "transition_content_sha256": key[1], "reset_sha256": sha256_json(reset)})
+        state, context = teacher_context(
+            observation,
+            snapshot,
+            witness,
+            application,
+            self.teacher,
+            binding={
+                "terminal_receipt_sha256": sha256_json(terminal),
+                "transition_content_sha256": key[1],
+                "reset_sha256": sha256_json(reset),
+            },
+        )
         self.receipts.append({"context": context, "context_sha256": state.context_sha256})
         self._key, self._state = key, state
         state = copy_grounded_state(state)

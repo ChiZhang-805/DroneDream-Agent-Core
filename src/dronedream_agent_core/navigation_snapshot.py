@@ -12,9 +12,9 @@ from .contracts import (
     Vector3,
 )
 from .hashing import sha256_json
-from .local_world_model import MetricVoxelMap
 from .navigation_context import bounded_navigation_context
 from .plugin_values import plugin_json_value
+from .world_model import MetricVoxelMap
 
 
 @dataclass(frozen=True)
@@ -33,18 +33,27 @@ class NavigationFrameState:
 #   frame：已融合感知帧或已裁剪的导航状态。
 # 输出：
 #   frozen：不共享可变向量或动态目标的导航专用状态。
-def freeze_navigation_frame(frame: OnboardPerceptionFrame | NavigationFrameState) -> NavigationFrameState:
+def freeze_navigation_frame(
+    frame: OnboardPerceptionFrame | NavigationFrameState,
+) -> NavigationFrameState:
     if not isinstance(frame, (OnboardPerceptionFrame, NavigationFrameState)):
         raise ValueError("navigation snapshot requires typed frame and health")
     if type(frame.dynamic_obstacles) not in (list, tuple) or len(frame.dynamic_obstacles) > 512:
         raise ValueError("navigation snapshot dynamic obstacle budget is invalid")
-    values = plugin_json_value({"position": frame.localization_position_m,
-        "velocity": frame.localization_velocity_mps, "obstacles": frame.dynamic_obstacles})
+    values = plugin_json_value(
+        {
+            "position": frame.localization_position_m,
+            "velocity": frame.localization_velocity_mps,
+            "obstacles": frame.dynamic_obstacles,
+        }
+    )
     frozen = NavigationFrameState(
         Vector3.model_validate(values["position"], strict=True),
         Vector3.model_validate(values["velocity"], strict=True),
-        tuple(DynamicObstacleObservation.model_validate(item, strict=True)
-              for item in values["obstacles"]),
+        tuple(
+            DynamicObstacleObservation.model_validate(item, strict=True)
+            for item in values["obstacles"]
+        ),
     )
     return frozen
 
@@ -52,6 +61,7 @@ def freeze_navigation_frame(frame: OnboardPerceptionFrame | NavigationFrameState
 @dataclass(frozen=True)
 class NavigationSnapshotRequest:
     """Owned compilation inputs with metric ENU geometry and original source time."""
+
     # 后台编译必须持有独占地图克隆；地图所有者线程可同步读取当前地图，
     # 但编译完成前不能发生并发写入。可变消息始终需要独立冻结。
     world: MetricVoxelMap
@@ -128,12 +138,18 @@ def compile_navigation_snapshot(request: NavigationSnapshotRequest) -> dict[str,
     if type(reference) is not int or not 0 <= reference <= 2**63 - 1:
         raise ValueError("navigation control reference clock is invalid")
     for value, allow_zero in (
-        (request.required_clearance_m, True), (request.candidate_speed_mps, False),
-        (request.vehicle_radius_m, False), (request.vehicle_height_m, False),
+        (request.required_clearance_m, True),
+        (request.candidate_speed_mps, False),
+        (request.vehicle_radius_m, False),
+        (request.vehicle_height_m, False),
         (request.maximum_snapshot_planning_seconds, False),
     ):
-        if (type(value) not in (int, float) or not 0 <= value <= 1_000_000
-                or not math.isfinite(value) or (not allow_zero and value == 0)):
+        if (
+            type(value) not in (int, float)
+            or not 0 <= value <= 1_000_000
+            or not math.isfinite(value)
+            or (not allow_zero and value == 0)
+        ):
             raise ValueError("navigation snapshot physical or planning budget is invalid")
     if request.maximum_snapshot_planning_seconds > 60:
         raise ValueError("navigation snapshot planning exceeds the time budget")
@@ -150,27 +166,39 @@ def compile_navigation_snapshot(request: NavigationSnapshotRequest) -> dict[str,
     # 实时协调器用 tuple 冻结动态目标，列表和不可变元组均是既有合法输入。
     if type(frame.dynamic_obstacles) not in (list, tuple) or len(frame.dynamic_obstacles) > 512:
         raise ValueError("navigation snapshot dynamic obstacle budget is invalid")
-    geometry = plugin_json_value({
-        "position": frame.localization_position_m, "velocity": frame.localization_velocity_mps,
-        "goal": request.goal_position_m, "obstacles": frame.dynamic_obstacles,
-    })
+    geometry = plugin_json_value(
+        {
+            "position": frame.localization_position_m,
+            "velocity": frame.localization_velocity_mps,
+            "goal": request.goal_position_m,
+            "obstacles": frame.dynamic_obstacles,
+        }
+    )
     position = Vector3.model_validate(geometry["position"], strict=True)
     velocity = Vector3.model_validate(geometry["velocity"], strict=True)
     goal = Vector3.model_validate(geometry["goal"], strict=True)
-    obstacles = [DynamicObstacleObservation.model_validate(item, strict=True)
-                 for item in geometry["obstacles"]]
+    obstacles = [
+        DynamicObstacleObservation.model_validate(item, strict=True)
+        for item in geometry["obstacles"]
+    ]
     health = PerceptionFusionHealth.model_validate(plugin_json_value(request.health), strict=True)
-    if (type(request.visual_evidence) is not list
-            or any(type(item) is not dict for item in request.visual_evidence)
-            or any(value is not None and type(value) is not dict for value in (
-                request.multimodal_sensor_snapshot, request.realtime_feature_snapshot))):
+    if (
+        type(request.visual_evidence) is not list
+        or any(type(item) is not dict for item in request.visual_evidence)
+        or any(
+            value is not None and type(value) is not dict
+            for value in (request.multimodal_sensor_snapshot, request.realtime_feature_snapshot)
+        )
+    ):
         raise ValueError("navigation snapshot supplementary messages are invalid")
     # 附加快照先冻结，规划结果后追加；只做一次所有权复制，不在最终散列后保留外部引用。
-    snapshot = plugin_json_value({
-        "multimodal_sensor_snapshot": request.multimodal_sensor_snapshot,
-        "realtime_feature_snapshot": request.realtime_feature_snapshot,
-        "visual_evidence": request.visual_evidence,
-    })
+    snapshot = plugin_json_value(
+        {
+            "multimodal_sensor_snapshot": request.multimodal_sensor_snapshot,
+            "realtime_feature_snapshot": request.realtime_feature_snapshot,
+            "visual_evidence": request.visual_evidence,
+        }
+    )
     snapshot = {key: value for key, value in snapshot.items() if value is not None and value != []}
     metric_snapshot = request.world.text_navigation_snapshot(
         current_position_m=position,

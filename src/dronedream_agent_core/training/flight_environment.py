@@ -14,9 +14,9 @@ from typing import Literal, Protocol
 from pydantic import Field, model_serializer, model_validator
 
 from ..contracts import StrictModel
-from ..control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
 from ..hashing import sha256_json
-from ..local_policy_training import LocalPolicyObservation, policy_input_arrays
+from ..policy_training import LocalPolicyObservation, policy_input_arrays
 
 MODES = ("hold", "request-new-scan", "abort", "pilot-control")
 

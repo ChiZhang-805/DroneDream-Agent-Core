@@ -18,7 +18,7 @@ from pathlib import Path
 from dronedream_plugin_sdk.protocol import copy_json, decode_json
 
 from .hashing import sha256_json
-from .perception_health_channel import PerceptionHealthReceiver
+from .health_channel import PerceptionHealthReceiver
 from .plugin_files import read_plugin_file
 
 _HEALTH_BYTES = 262_144

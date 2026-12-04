@@ -4,9 +4,9 @@ import json
 
 import pytest
 import torch
-from test_local_vision_training import _dataset
+from test_vision_training import _dataset
 
-from dronedream_agent_core import local_vision_training as training
+from dronedream_agent_core import vision_training as training
 from dronedream_agent_core.training.vision_session import (
     TrainingBudgetReached,
     VisionTrainingSession,

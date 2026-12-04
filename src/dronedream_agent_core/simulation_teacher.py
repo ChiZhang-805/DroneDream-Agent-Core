@@ -3,8 +3,8 @@
 import math
 
 from .contracts import DynamicObstacleObservation, QuaternionWxyz, Vector3
-from .control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
-from .realtime_feature_encoders import RealtimeFeatureSnapshot, world_enu_to_body
+from .feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from .feature_encoders import RealtimeFeatureSnapshot, world_enu_to_body
 
 
 # 功能：
@@ -17,7 +17,8 @@ from .realtime_feature_encoders import RealtimeFeatureSnapshot, world_enu_to_bod
 def teacher_input_deadline(features: RealtimeFeatureSnapshot | None, *, now_ms: int) -> int:
     if (
         features is None
-        or type(now_ms) is not int or now_ms < 0
+        or type(now_ms) is not int
+        or now_ms < 0
         or features.policy_feature_contract_sha256() != CURRENT_POLICY_FEATURE_CONTRACT_SHA256
     ):
         return 0
@@ -34,24 +35,35 @@ def teacher_input_deadline(features: RealtimeFeatureSnapshot | None, *, now_ms: 
 #   obstacles：当前感知保留的动态目标，最多 256 个。
 # 输出：
 #   attention_target：仅用于计算偏航的参考位置，不替换导航目的地。
-def teacher_observation_target(*, position: Vector3, goal: Vector3, obstacles: list[DynamicObstacleObservation]) -> Vector3:
+def teacher_observation_target(
+    *, position: Vector3, goal: Vector3, obstacles: list[DynamicObstacleObservation]
+) -> Vector3:
     position = Vector3.model_validate(position.model_dump(), strict=True)
     goal = Vector3.model_validate(goal.model_dump(), strict=True)
     if type(obstacles) is not list or len(obstacles) > 256:
-        raise ValueError('SIMULATION_TEACHER_OBSTACLES_INVALID')
-    checked = [DynamicObstacleObservation.model_validate(item.model_dump(), strict=True)
-               for item in obstacles]
+        raise ValueError("SIMULATION_TEACHER_OBSTACLES_INVALID")
+    checked = [
+        DynamicObstacleObservation.model_validate(item.model_dump(), strict=True)
+        for item in obstacles
+    ]
     if len({item.obstacle_id for item in checked}) != len(checked):
-        raise ValueError('SIMULATION_TEACHER_DUPLICATE_OBSTACLE')
-    if any(item.age_seconds > .25 or item.confidence <= 0 for item in checked):
+        raise ValueError("SIMULATION_TEACHER_DUPLICATE_OBSTACLE")
+    if any(item.age_seconds > 0.25 or item.confidence <= 0 for item in checked):
         # 这里的零偏航不等于允许悬停；原特征时效、碰撞和执行租约仍独立拒绝动作。
         attention_target = position
     elif checked:
         # 固定 ID 打破等距平局，避免输入列表顺序改变时左右反复转头。
-        nearest = min(checked, key=lambda item: (
-            math.dist((position.x, position.y, position.z),
-                      (item.position_m.x, item.position_m.y, item.position_m.z))
-            - max(item.radius_m, item.height_m / 2), item.obstacle_id))
+        nearest = min(
+            checked,
+            key=lambda item: (
+                math.dist(
+                    (position.x, position.y, position.z),
+                    (item.position_m.x, item.position_m.y, item.position_m.z),
+                )
+                - max(item.radius_m, item.height_m / 2),
+                item.obstacle_id,
+            ),
+        )
         attention_target = nearest.position_m.model_copy(deep=True)
     else:
         attention_target = goal
@@ -66,7 +78,9 @@ def teacher_observation_target(*, position: Vector3, goal: Vector3, obstacles: l
 #   maximum_rate_dps：允许的偏航角速度上限，单位度／秒。
 # 输出：
 #   yaw_rate_dps：机体顺时针为正的偏航角速度参考。
-def teacher_heading_rate(*, orientation: QuaternionWxyz, position: Vector3, goal: Vector3, maximum_rate_dps: float) -> float:
+def teacher_heading_rate(
+    *, orientation: QuaternionWxyz, position: Vector3, goal: Vector3, maximum_rate_dps: float
+) -> float:
     if type(maximum_rate_dps) not in (int, float) or not 0 < maximum_rate_dps <= 45:
         raise ValueError("SIMULATION_TEACHER_YAW_LIMIT_INVALID")
     direction = world_enu_to_body(

@@ -36,8 +36,9 @@ class StageState:
     def __post_init__(self):
         for key, value in asdict(self).items():
             if key in {"speed_mps", "observation_age_ms"}:
-                if value is not None and (type(value) not in (int, float)
-                        or not math.isfinite(value) or value < 0):
+                if value is not None and (
+                    type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                ):
                     raise ValueError(f"STAGE_NUMERIC_INVALID:{key}")
             elif value is not None and type(value) is not bool:
                 raise ValueError(f"STAGE_BOOLEAN_INVALID:{key}")
@@ -53,8 +54,11 @@ def rule_decision(state: StageState) -> str:
         return "replan"
     if state.dynamic_crossing is True:
         return "wait"
-    if (state.route_verified is not True or state.dynamic_crossing is None
-            or state.persistent_blockage is None):
+    if (
+        state.route_verified is not True
+        or state.dynamic_crossing is None
+        or state.persistent_blockage is None
+    ):
         return "request_observation"
     if state.caution_required is not False:
         return "slow_down"
@@ -67,8 +71,12 @@ def rule_decision(state: StageState) -> str:
 def numeric_features(state: StageState) -> list[float]:
     features = []
     for value in asdict(state).values():
-        features.extend((0.0 if value is None else float(value) / (1 + abs(float(value))),
-                         float(value is not None)))
+        features.extend(
+            (
+                0.0 if value is None else float(value) / (1 + abs(float(value))),
+                float(value is not None),
+            )
+        )
     return features
 
 
@@ -76,12 +84,14 @@ def numeric_features(state: StageState) -> list[float]:
 # 输入：仅包含类型约束后的短状态。
 # 输出：Laya 的状态字符串与问题契约；不请求内部思维链。
 def laya_request(state: StageState):
-    instructions = ("Suggest one navigation stage, not motor commands. Unknown means unobserved. "
-            "Missing optional media alone must not stop progress. Require fresh pose and "
-            "geometry. Persistent blockage requires replanning; crossing obstacles require "
-            "waiting. Unknown critical route/hazard facts require observation. "
-            "A clear route with caution requires reduced speed. Otherwise follow the route. "
-            "All outputs are offline suggestions.")
+    instructions = (
+        "Suggest one navigation stage, not motor commands. Unknown means unobserved. "
+        "Missing optional media alone must not stop progress. Require fresh pose and "
+        "geometry. Persistent blockage requires replanning; crossing obstacles require "
+        "waiting. Unknown critical route/hazard facts require observation. "
+        "A clear route with caution requires reduced speed. Otherwise follow the route. "
+        "All outputs are offline suggestions."
+    )
     # 将规则放在问题指令，将当前事实放在 state；不把所有候选场景的描述混入观测。
     # 不写出规则答案，也不将 None 翻译成 false。
     meanings = {
@@ -96,11 +106,17 @@ def laya_request(state: StageState):
     facts = []
     for field, value in asdict(state).items():
         if field in meanings:
-            facts.append(meanings[field] + ": " + ("unknown" if value is None else "yes" if value else "no") + ".")
+            facts.append(
+                meanings[field]
+                + ": "
+                + ("unknown" if value is None else "yes" if value else "no")
+                + "."
+            )
         elif value is not None:
             facts.append(f"{field}: {value}.")
-    return "\n".join(facts), {"stage": {"type": "choice", "instructions": instructions,
-                            "criteria": dict(DESCRIPTIONS)}}
+    return "\n".join(facts), {
+        "stage": {"type": "choice", "instructions": instructions, "criteria": dict(DESCRIPTIONS)}
+    }
 
 
 # 功能：校验模型原始概率；不通过屏蔽和重新归一化制造高置信度。
@@ -110,8 +126,10 @@ def validate_probabilities(probabilities: dict) -> dict[str, float]:
     if type(probabilities) is not dict or set(probabilities) != set(ACTIONS):
         raise ValueError("STAGE_PROBABILITY_KEYS_INVALID")
     values = list(probabilities.values())
-    if any(type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 1
-           for v in values) or abs(sum(values) - 1) > .0005:
+    if (
+        any(type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 1 for v in values)
+        or abs(sum(values) - 1) > 0.0005
+    ):
         raise ValueError("STAGE_PROBABILITY_VALUES_INVALID")
     return {k: float(probabilities[k]) for k in ACTIONS}
 
@@ -121,9 +139,11 @@ def validate_probabilities(probabilities: dict) -> dict[str, float]:
 # 输出：影子记录，建议可能为空；概率高也不能创造独立可执行性证据。
 def shadow_suggestion(probabilities: dict, allowed_actions: tuple[str, ...] | None = None):
     probabilities = validate_probabilities(probabilities)
-    if allowed_actions is not None and (type(allowed_actions) is not tuple
-            or len(set(allowed_actions)) != len(allowed_actions)
-            or any(a not in ACTIONS for a in allowed_actions)):
+    if allowed_actions is not None and (
+        type(allowed_actions) is not tuple
+        or len(set(allowed_actions)) != len(allowed_actions)
+        or any(a not in ACTIONS for a in allowed_actions)
+    ):
         raise ValueError("STAGE_ALLOWED_ACTIONS_INVALID")
     ranked = sorted(ACTIONS, key=lambda a: (-probabilities[a], ACTIONS.index(a)))
     top = ranked[0]
@@ -132,12 +152,16 @@ def shadow_suggestion(probabilities: dict, allowed_actions: tuple[str, ...] | No
         reason = "independent-admissibility-unavailable"
     elif top not in allowed_actions:
         reason = "top-choice-inadmissible"
-    elif probabilities[top] < .8 or probabilities[top] - probabilities[ranked[1]] < .2:
+    elif probabilities[top] < 0.8 or probabilities[top] - probabilities[ranked[1]] < 0.2:
         reason = "ambiguous-distribution"
-    return {"raw_choice": top, "raw_probability": probabilities[top],
-            "margin": probabilities[top] - probabilities[ranked[1]],
-            "reason": reason, "execution_authority": False,
-            "probabilities": probabilities}
+    return {
+        "raw_choice": top,
+        "raw_probability": probabilities[top],
+        "margin": probabilities[top] - probabilities[ranked[1]],
+        "reason": reason,
+        "execution_authority": False,
+        "probabilities": probabilities,
+    }
 
 
 # 功能：按完整任务组固定划分数据，避免相邻帧跨训练/验证泄漏。

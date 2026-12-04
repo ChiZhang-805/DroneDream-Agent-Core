@@ -9,9 +9,9 @@ from pydantic import Field
 from dronedream_plugin_sdk.protocol import decode_json
 
 from ..contracts import StrictModel
-from ..control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
-from ..local_expert_harness import NAVIGATION_EXPERT_ROLES
-from ..local_policy_packages import Sha256
+from ..expert_routing import NAVIGATION_EXPERT_ROLES
+from ..feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..policy_packages import Sha256
 
 
 class VisualInputContract(StrictModel):
@@ -64,11 +64,13 @@ def _verify_encoded_segment(content: bytes, receipt: dict, feature_count: int):
         or type(receipt.get("visual_feature_count")) is not int
         or receipt.get("visual_feature_count") != feature_count
         or type(receipt.get("sample_count")) is not int
-        or receipt.get("sample_count") != sample_count or sample_count == 0
+        or receipt.get("sample_count") != sample_count
+        or sample_count == 0
     ):
         raise ValueError("VISUAL_ENCODING_RECEIPT_DOES_NOT_BIND_TRAINING_INPUT")
     contract = VisualInputContract.model_validate(
-        {key: receipt.get(key) for key in VisualInputContract.model_fields})
+        {key: receipt.get(key) for key in VisualInputContract.model_fields}
+    )
     return contract
 
 
@@ -86,12 +88,18 @@ def verify_visual_split(content: bytes, receipt_content: bytes, *, feature_count
     if not isinstance(content, bytes) or len(content) > 256 * 1024 * 1024:
         raise ValueError("VISUAL_TRAINING_CONTENT_INVALID_OR_TOO_LARGE")
     receipt = decode_json(receipt_content, limit=4 * 1024 * 1024)
-    if not isinstance(receipt, dict) or receipt.get("schema_version") != "dronedream.visual-shard-composition.v1":
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("schema_version") != "dronedream.visual-shard-composition.v1"
+    ):
         return _verify_encoded_segment(content, receipt, feature_count)
     segments = receipt.get("segments")
-    if (receipt.get("qualification_granted") is not False
-            or receipt.get("output_sha256") != hashlib.sha256(content).hexdigest()
-            or not isinstance(segments, list) or not 1 <= len(segments) <= 64):
+    if (
+        receipt.get("qualification_granted") is not False
+        or receipt.get("output_sha256") != hashlib.sha256(content).hexdigest()
+        or not isinstance(segments, list)
+        or not 1 <= len(segments) <= 64
+    ):
         raise ValueError("VISUAL_COMPOSITION_INVALID")
     cursor, samples, contracts, seen = 0, 0, [], set()
     for item in segments:
@@ -100,21 +108,24 @@ def verify_visual_split(content: bytes, receipt_content: bytes, *, feature_count
         length = item["byte_length"]
         if type(length) is not int or not 0 < length <= len(content) - cursor:
             raise ValueError("VISUAL_COMPOSITION_SEGMENT_LENGTH_INVALID")
-        segment = content[cursor:cursor + length]
+        segment = content[cursor : cursor + length]
         # 接缝必须是原有换行，不补造字节；原始段摘要因此能够逐段复核。
-        if not segment.endswith(b'\n'):
+        if not segment.endswith(b"\n"):
             raise ValueError("VISUAL_COMPOSITION_REQUIRES_LINE_BOUNDARY")
-        source_receipt = item['encoding_receipt']
+        source_receipt = item["encoding_receipt"]
         contract = _verify_encoded_segment(segment, source_receipt, feature_count)
-        digest = source_receipt['output_sha256']
+        digest = source_receipt["output_sha256"]
         if digest in seen:
             raise ValueError("VISUAL_COMPOSITION_DUPLICATE_SEGMENT")
         seen.add(digest)
         contracts.append(contract)
-        samples += source_receipt['sample_count']
+        samples += source_receipt["sample_count"]
         cursor += length
-    if (cursor != len(content) or type(receipt.get('sample_count')) is not int
-            or receipt['sample_count'] != samples):
+    if (
+        cursor != len(content)
+        or type(receipt.get("sample_count")) is not int
+        or receipt["sample_count"] != samples
+    ):
         raise ValueError("VISUAL_COMPOSITION_TOTAL_MISMATCH")
     if any(contract != contracts[0] for contract in contracts[1:]):
         raise ValueError("VISUAL_COMPOSITION_CONTRACT_MISMATCH")
@@ -145,8 +156,10 @@ def verify_visual_training_inputs(
         raise ValueError("VISUAL_FEATURE_COUNT_INVALID")
     if not isinstance(receipt_contents, (list, tuple)):
         raise ValueError("VISUAL_TRAINING_RECEIPTS_CONTAINER_INVALID")
-    if any(not isinstance(value, bytes) or len(value) > 256 * 1024 * 1024
-           for value in (training_content, validation_content)):
+    if any(
+        not isinstance(value, bytes) or len(value) > 256 * 1024 * 1024
+        for value in (training_content, validation_content)
+    ):
         raise ValueError("VISUAL_TRAINING_CONTENT_INVALID_OR_TOO_LARGE")
     if feature_count == 0:
         if receipt_contents:
@@ -211,9 +224,11 @@ def verify_causal_checkpoint_receipt(content: bytes, receipt_content: bytes, *, 
     visual = VisualInputContract.model_validate(contract) if contract is not None else None
     config = receipt.get("config")
     expected_count = visual.visual_feature_count if visual else 0
-    if (not isinstance(config, dict)
-            or type(config.get("visual_feature_count")) is not int
-            or config.get("visual_feature_count") != expected_count):
+    if (
+        not isinstance(config, dict)
+        or type(config.get("visual_feature_count")) is not int
+        or config.get("visual_feature_count") != expected_count
+    ):
         raise ValueError("CAUSAL_CHECKPOINT_VISUAL_RECEIPT_INCOMPLETE")
     result = visual.model_dump(mode="json") if visual else None
     return result

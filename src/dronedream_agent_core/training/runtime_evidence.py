@@ -11,7 +11,7 @@ from pathlib import Path
 from dronedream_plugin_sdk.protocol import decode_json
 
 from ..contracts import RuntimeLocalSafetyCommand, RuntimeLocalSafetyObservation
-from ..control_execution_evidence import ControlApplicationRecord, validate_application_binding
+from ..control_evidence import ControlApplicationRecord, validate_application_binding
 from ..hashing import sha256_json
 from ..plugin_files import check_plain_plugin_path, read_plugin_file
 from .outcome_channel import OutcomeReceiver

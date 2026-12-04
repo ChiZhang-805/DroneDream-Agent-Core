@@ -207,11 +207,11 @@ checks the hash-bound receipt, performs repeated enable/disable cycles, and conf
 crashing sibling is quarantined without degrading the safety kernel.
 
 ```powershell
-scripts\build-official-plugins.ps1 -OutputRoot artifacts\official-plugins
-.venv\Scripts\python.exe scripts\verify_official_plugin.py `
+scripts\build-plugins.ps1 -OutputRoot artifacts\official-plugins
+.venv\Scripts\python.exe scripts\verify_plugin.py `
   artifacts\official-plugins `
   app\desktop\src-tauri\target\release\dronedream-plugin-isolator.exe
-.venv\Scripts\python.exe scripts\audit_plugin_catalog.py `
+.venv\Scripts\python.exe scripts\audit_plugins.py `
   artifacts\verification\plugin-audit-state `
   artifacts\verification\plugin-catalog-audit.json `
   --official-plugins-root artifacts\official-plugins `

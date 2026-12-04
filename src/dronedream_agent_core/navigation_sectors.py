@@ -19,7 +19,7 @@ def select_navigation_keys(members, minimum, resolution, current, radius):
     selected = set()
     iterator = iter(members)
     while batch := list(islice(iterator, SECTOR_BATCH_SIZE)):
-        centers = (np.asarray(batch, dtype=np.float64) + .5) * resolution
+        centers = (np.asarray(batch, dtype=np.float64) + 0.5) * resolution
         centers += minimum
         delta = centers - current
         # hypot 避免平方在大坐标范围溢出；临界值仍由 math.dist 最终裁决。
@@ -67,14 +67,16 @@ def reduce_navigation_sectors(classified, minimum, resolution, current, heading,
 def pack_navigation_sector_block(classified, minimum, resolution):
     batch = list(islice(iter(classified), SECTOR_BATCH_SIZE + 1))
     if len(batch) > SECTOR_BATCH_SIZE:
-        raise ValueError('NAVIGATION_SECTOR_BLOCK_CAPACITY')
+        raise ValueError("NAVIGATION_SECTOR_BLOCK_CAPACITY")
     keys = np.asarray([item[0] for item in batch], dtype=np.float64).reshape(-1, 3)
     classes = np.asarray([item[1] for item in batch], dtype=np.int8)
     # 与未缓存路径保留相同浮点运算次序；不可变 bytes 阻止调用方重新打开写权限。
-    centers = (keys + .5) * resolution
+    centers = (keys + 0.5) * resolution
     centers += minimum
-    block = (np.frombuffer(centers.tobytes(), dtype=np.float64).reshape(-1, 3),
-             np.frombuffer(classes.tobytes(), dtype=np.int8))
+    block = (
+        np.frombuffer(centers.tobytes(), dtype=np.float64).reshape(-1, 3),
+        np.frombuffer(classes.tobytes(), dtype=np.int8),
+    )
     return block
 
 
@@ -94,17 +96,23 @@ def _coalesced_sector_blocks(blocks):
         offset = 0
         while offset < len(classes):
             taken = min(SECTOR_BATCH_SIZE - count, len(classes) - offset)
-            centers_parts.append(centers[offset:offset + taken])
-            class_parts.append(classes[offset:offset + taken])
+            centers_parts.append(centers[offset : offset + taken])
+            class_parts.append(classes[offset : offset + taken])
             count += taken
             offset += taken
             if count == SECTOR_BATCH_SIZE:
-                yield (centers_parts[0], class_parts[0]) if len(class_parts) == 1 else (
-                    np.concatenate(centers_parts), np.concatenate(class_parts))
+                yield (
+                    (centers_parts[0], class_parts[0])
+                    if len(class_parts) == 1
+                    else (np.concatenate(centers_parts), np.concatenate(class_parts))
+                )
                 centers_parts, class_parts, count = [], [], 0
     if count:
-        yield (centers_parts[0], class_parts[0]) if len(class_parts) == 1 else (
-            np.concatenate(centers_parts), np.concatenate(class_parts))
+        yield (
+            (centers_parts[0], class_parts[0])
+            if len(class_parts) == 1
+            else (np.concatenate(centers_parts), np.concatenate(class_parts))
+        )
 
 
 # 功能：
@@ -132,14 +140,17 @@ def reduce_navigation_sector_blocks(blocks, resolution, current, heading, radius
         # 球面边界已按原公式复算；球外体素不再参与三角函数和八个方向的计数。
         centers, delta = centers[eligible], delta[eligible]
         distances, classes = distances[eligible], classes[eligible]
-        relative = (np.arctan2(delta[:, 1], delta[:, 0]) - heading + math.pi) % (2 * math.pi) - math.pi
+        relative = (np.arctan2(delta[:, 1], delta[:, 0]) - heading + math.pi) % (
+            2 * math.pi
+        ) - math.pi
         units = relative / (math.pi / 4)
         sectors = np.rint(units).astype(np.int8) % 8
         # atan2 的实现可在半格附近产生末位差异；只对这些点执行原公式。
-        boundary = np.flatnonzero(np.abs(np.abs(units - np.rint(units)) - .5) <= 1e-10)
+        boundary = np.flatnonzero(np.abs(np.abs(units - np.rint(units)) - 0.5) <= 1e-10)
         for index in boundary:
-            angle = (math.atan2(float(delta[index, 1]), float(delta[index, 0]))
-                     - heading + math.pi) % (2 * math.pi) - math.pi
+            angle = (
+                math.atan2(float(delta[index, 1]), float(delta[index, 0])) - heading + math.pi
+            ) % (2 * math.pi) - math.pi
             sectors[index] = int(round(angle / (math.pi / 4))) % 8
         free_counts = np.bincount(sectors[classes == 1], minlength=8)
         occupied_indices = np.flatnonzero(classes == 2)
@@ -151,9 +162,18 @@ def reduce_navigation_sector_blocks(blocks, resolution, current, heading, radius
             if occupied.size:
                 approximate_minimum = float(np.min(distances[occupied]))
                 # 近似最短的并列点全部复算，防止最后一位误差改变最近障碍或毫米舍入。
-                nearest = occupied[distances[occupied] <= approximate_minimum + max(1e-9, approximate_minimum * 1e-12)]
-                clearance = round(max(0., min(math.dist(current, tuple(centers[index]))
-                                              for index in nearest) - voxel_radius), 3)
+                nearest = occupied[
+                    distances[occupied]
+                    <= approximate_minimum + max(1e-9, approximate_minimum * 1e-12)
+                ]
+                clearance = round(
+                    max(
+                        0.0,
+                        min(math.dist(current, tuple(centers[index])) for index in nearest)
+                        - voxel_radius,
+                    ),
+                    3,
+                )
                 previous = summaries[sector][2]
                 summaries[sector][2] = clearance if previous is None else min(previous, clearance)
     return summaries

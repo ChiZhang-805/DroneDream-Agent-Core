@@ -4,10 +4,10 @@ import json
 import sys
 
 import pytest
-from test_local_policy_composition import _write_advisor_and_receipt, _write_base_package
+from test_policy_composition import _write_advisor_and_receipt, _write_base_package
 
-from dronedream_agent_core import local_policy_composition as composition
-from scripts import compose_local_policy_advisors as cli
+from dronedream_agent_core import policy_composition as composition
+from scripts import compose_advisors as cli
 
 
 # 功能：

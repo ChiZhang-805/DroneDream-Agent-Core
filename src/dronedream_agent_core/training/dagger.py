@@ -10,8 +10,8 @@ from pydantic import Field
 
 from ..contracts import NormalizedPilotControl, StrictModel
 from ..hashing import sha256_json
-from ..local_policy_training import LocalPolicyTrainingSample
-from ..pilot_control_mapping import action_risk_features
+from ..pilot_mapping import action_risk_features
+from ..policy_training import LocalPolicyTrainingSample
 from .collection_contracts import (
     frozen_held_out_missions,
     validate_collection_arguments,
@@ -29,6 +29,7 @@ from .flight_environment import (
 
 class TeacherCorrection(StrictModel):
     """An observation-bound teacher label, not proof that its action was executed."""
+
     observation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     action: PilotAction
     verified_action_risk: float = Field(ge=0, le=1)
@@ -37,6 +38,7 @@ class TeacherCorrection(StrictModel):
 
 class ProposedActionRisk(StrictModel):
     """Assess the student's own proposed action separately from the teacher replacement."""
+
     observation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     proposed_action_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     risk: float = Field(ge=0, le=1)
@@ -47,6 +49,7 @@ class ProposedActionRisk(StrictModel):
 @dataclass
 class DaggerResult:
     """Keep behavior and counterfactual-risk datasets distinct with joined collection records."""
+
     behavior_samples: list[LocalPolicyTrainingSample]
     action_risk_samples: list[LocalPolicyTrainingSample]
     records: list[dict]
@@ -62,12 +65,18 @@ class DaggerResult:
 #   risk：可选的学生原始动作独立风险。
 # 输出：
 #   result：行为样本和可选动作风险样本的二元组。
-def corrected_samples(observation: FlightObservation, proposed: PilotAction,
-                      correction: TeacherCorrection, risk: ProposedActionRisk | None
-                      ) -> tuple[LocalPolicyTrainingSample, LocalPolicyTrainingSample | None]:
-    if (not isinstance(observation, FlightObservation) or not isinstance(proposed, PilotAction)
-            or not isinstance(correction, TeacherCorrection)
-            or (risk is not None and not isinstance(risk, ProposedActionRisk))):
+def corrected_samples(
+    observation: FlightObservation,
+    proposed: PilotAction,
+    correction: TeacherCorrection,
+    risk: ProposedActionRisk | None,
+) -> tuple[LocalPolicyTrainingSample, LocalPolicyTrainingSample | None]:
+    if (
+        not isinstance(observation, FlightObservation)
+        or not isinstance(proposed, PilotAction)
+        or not isinstance(correction, TeacherCorrection)
+        or (risk is not None and not isinstance(risk, ProposedActionRisk))
+    ):
         raise ValueError("DAGGER_LABEL_CONTRACT_INVALID")
     observation = FlightObservation.model_validate(observation.model_dump())
     proposed = PilotAction.model_validate(proposed.model_dump())
@@ -76,30 +85,43 @@ def corrected_samples(observation: FlightObservation, proposed: PilotAction,
     digest = sha256_json(observation)
     if correction.observation_sha256 != digest:
         raise ValueError("DAGGER_TEACHER_WRONG_OBSERVATION")
-    label = LocalPolicyTrainingSample.model_validate({
-        # 保持传感器快照身份；回合观测摘要属于教师回执，替换特征身份会破坏历史匹配。
-        **observation.sample.model_dump(),
-        "target_action_index": MODES.index(correction.action.mode) + 8,
-        "target_pilot_control": correction.action.axes,
-        "risk_target": correction.verified_action_risk, "risk_proposed_control": [],
-    })
+    label = LocalPolicyTrainingSample.model_validate(
+        {
+            # 保持传感器快照身份；回合观测摘要属于教师回执，替换特征身份会破坏历史匹配。
+            **observation.sample.model_dump(),
+            "target_action_index": MODES.index(correction.action.mode) + 8,
+            "target_pilot_control": correction.action.axes,
+            "risk_target": correction.verified_action_risk,
+            "risk_proposed_control": [],
+        }
+    )
     risk_label = None
     if risk is not None:
         if proposed.mode != "pilot-control":
             raise ValueError("DAGGER_ACTION_RISK_REQUIRES_VELOCITY_CONTROL")
-        if (risk.observation_sha256 != digest
-                or risk.proposed_action_sha256 != sha256_json(proposed)):
+        if risk.observation_sha256 != digest or risk.proposed_action_sha256 != sha256_json(
+            proposed
+        ):
             raise ValueError("DAGGER_COUNTERFACTUAL_BINDING_MISMATCH")
         if observation.sample.pilot_control_limits is None:
             raise ValueError("DAGGER_PHYSICAL_ACTION_LIMITS_MISSING")
-        physical = action_risk_features(NormalizedPilotControl(
-            forward_axis=proposed.axes[0], right_axis=proposed.axes[1],
-            up_axis=proposed.axes[2], yaw_axis=proposed.axes[3]),
-            observation.sample.pilot_control_limits, harness_scale=1.)
-        risk_label = LocalPolicyTrainingSample.model_validate({
-            **label.model_dump(), "risk_target": risk.risk,
-            "risk_proposed_control": list(physical),
-        })
+        physical = action_risk_features(
+            NormalizedPilotControl(
+                forward_axis=proposed.axes[0],
+                right_axis=proposed.axes[1],
+                up_axis=proposed.axes[2],
+                yaw_axis=proposed.axes[3],
+            ),
+            observation.sample.pilot_control_limits,
+            harness_scale=1.0,
+        )
+        risk_label = LocalPolicyTrainingSample.model_validate(
+            {
+                **label.model_dump(),
+                "risk_target": risk.risk,
+                "risk_proposed_control": list(physical),
+            }
+        )
     result = label, risk_label
     return result
 
@@ -119,7 +141,7 @@ def corrected_samples(observation: FlightObservation, proposed: PilotAction,
 #   student_policy_sha256：原生仿真必须提供的冻结策略摘要。
 # 输出：
 #   result：分开的行为标签、风险标签及实际执行来源记录。
-def collect_dagger(
+def collect_local_policy_dagger(
     env: FlightTrainingEnvironment,
     student: Callable[[FlightObservation], PilotAction],
     teacher: Callable[[FlightObservation], TeacherCorrection],
@@ -144,8 +166,14 @@ def collect_dagger(
                 raise ValueError("DAGGER_PHYSICAL_ROLLOUT_REQUIRES_POLICY_IDENTITY")
             bind(student_policy_sha256)
         result = _collect_running(
-            env, student, teacher, risk_assessor, seed=seed, steps=steps,
-            teacher_probability=teacher_probability, held_out_missions=held_out_missions,
+            env,
+            student,
+            teacher,
+            risk_assessor,
+            seed=seed,
+            steps=steps,
+            teacher_probability=teacher_probability,
+            held_out_missions=held_out_missions,
         )
     return result
 

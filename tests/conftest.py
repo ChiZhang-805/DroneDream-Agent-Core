@@ -147,13 +147,13 @@ def isolated_wsl_host_paths(monkeypatch):
 #   repository：包含真实当前源码、独立提交和无凭证来源地址的测试仓库。
 @pytest.fixture
 def isolated_source_repository(tmp_path):
-    from scripts.write_runtime_provenance import RUNTIME_SOURCES
+    from scripts.write_runtime import RUNTIME_SOURCES
 
     original = Path(__file__).resolve().parents[1]
     repository = tmp_path / "source-fixture"
     repository.mkdir()
     source_paths = [original / name for name, _ in RUNTIME_SOURCES.values()]
-    source_paths.append(original / "scripts/run_pluginized_runtime_acceptance.py")
+    source_paths.append(original / "scripts/accept_runtime.py")
     source_paths.extend(path for path in (original / "ros_ws/src").rglob("*")
                         if path.is_file() and "__pycache__" not in path.parts)
     for source in source_paths:

@@ -12,8 +12,8 @@ from dronedream_agent_core.dynamic_clearance import (
     fresh_free_voxels,
     reachable_track_box_observed_free,
 )
-from dronedream_agent_core.local_world_model import MetricVoxelMap
 from dronedream_agent_core.perception_runtime import RuntimePerceptionFusion
+from dronedream_agent_core.world_model import MetricVoxelMap
 
 
 def track():
@@ -107,8 +107,9 @@ def test_long_lost_track_retires_motion_prediction_without_crashing_fusion():
     assert not f.last_dynamic_clearances
     assert f.last_dynamic_retirements[0]["obstacle_id"] == "moving-object"
     assert f.last_dynamic_retirements[0]["age_seconds"] == 60
-    observation = f.local_safety_observation(target_position_m=Vector3(x=4, y=0, z=0),
-                                            now_unix_ms=61_000)
+    observation = f.local_safety_observation(
+        target_position_m=Vector3(x=4, y=0, z=0), now_unix_ms=61_000
+    )
     assert observation.stream_healthy
     assert not observation.dynamic_obstacles
 
@@ -118,9 +119,11 @@ def test_long_lost_track_retires_motion_prediction_without_crashing_fusion():
 def test_long_lost_track_skips_unusable_clearance_work_and_retires_prediction(monkeypatch):
     f = fusion()
     f.ingest(frame(1, 1000, detected=True), now_unix_ms=1000, now_monotonic_seconds=1)
+
     def forbidden(*args, **kwargs):
-        raise AssertionError('an expired envelope cannot consume a free-space scan')
-    monkeypatch.setattr('dronedream_agent_core.perception_runtime.fresh_free_voxels', forbidden)
+        raise AssertionError("an expired envelope cannot consume a free-space scan")
+
+    monkeypatch.setattr("dronedream_agent_core.perception_runtime.fresh_free_voxels", forbidden)
     health = f.ingest(frame(2, 2001), now_unix_ms=2001, now_monotonic_seconds=2.001)
     assert health.stream_healthy
     assert not f.latest_frame.dynamic_obstacles
@@ -173,13 +176,19 @@ def test_acceleration_uncertainty_and_old_tracks_cannot_be_cleared_by_small_volu
 
 
 def test_overflowing_motion_prediction_keeps_lost_track_unresolved():
-    obstacle = track().model_copy(update={
-        "position_m": Vector3(x=1.7e308, y=0, z=0),
-        "velocity_mps": Vector3(x=1.7e308, y=0, z=0),
-    })
+    obstacle = track().model_copy(
+        update={
+            "position_m": Vector3(x=1.7e308, y=0, z=0),
+            "velocity_mps": Vector3(x=1.7e308, y=0, z=0),
+        }
+    )
     assert not reachable_track_box_observed_free(
-        obstacle, age_seconds=1., free_voxels=set(), resolution_m=.05,
-        localization_variance_m2=.1, maximum_acceleration_mps2=1.,
+        obstacle,
+        age_seconds=1.0,
+        free_voxels=set(),
+        resolution_m=0.05,
+        localization_variance_m2=0.1,
+        maximum_acceleration_mps2=1.0,
     )
 
 
@@ -187,6 +196,8 @@ def test_overflowing_ray_does_not_manufacture_partial_free_space():
     ray = RangeRayObservation(
         origin_m=Vector3(x=-1.7e308, y=0, z=0),
         endpoint_m=Vector3(x=1.7e308, y=0, z=0),
-        hit=False, confidence=.9, observed_at_monotonic_seconds=1.,
+        hit=False,
+        confidence=0.9,
+        observed_at_monotonic_seconds=1.0,
     )
-    assert not fresh_free_voxels([ray], resolution_m=.25, now_monotonic_seconds=1.)
+    assert not fresh_free_voxels([ray], resolution_m=0.25, now_monotonic_seconds=1.0)

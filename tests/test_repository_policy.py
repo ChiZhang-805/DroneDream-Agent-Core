@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 
 from dronedream_agent_core.contracts import PreparedMission
-from scripts.audit_public_experiment_labels import find_public_experiment_labels
+from scripts.audit_labels import find_public_experiment_labels
 
 
 def test_public_repository_has_no_experiment_sequence_labels() -> None:
@@ -19,10 +19,10 @@ def test_public_repository_has_no_experiment_sequence_labels() -> None:
 def test_native_watchdog_and_ros_observer_share_every_runtime_phase() -> None:
     repository = Path(__file__).resolve().parents[1]
     native_source = (
-        repository / "ros_ws/src/dronedream_agent_plugin_api/src/safe_hold_capability.cpp"
+        repository / "ros_ws/src/dronedream_agent_plugin_api/src/safe_hold.cpp"
     ).read_text(encoding="utf-8")
     observer_source = (
-        repository / "ros_ws/src/dronedream_agent_ros/dronedream_agent_ros/gazebo_pose_observer.py"
+        repository / "ros_ws/src/dronedream_agent_ros/dronedream_agent_ros/pose_observer.py"
     ).read_text(encoding="utf-8")
     native_body = native_source.split("valid_runtime_phase", 1)[1].split(
         "CapabilityConfiguration", 1
@@ -71,11 +71,11 @@ def test_current_asset_boundaries_cannot_restore_retired_implicit_inputs() -> No
 
     repository = Path(__file__).resolve().parents[1]
     product_boundaries = (
-        repository / "src/dronedream_agent_app/asset_runtime_resolver.py",
+        repository / "src/dronedream_agent_app/asset_resolver.py",
         repository / "src/dronedream_agent_app/mission_service.py",
         repository / "src/dronedream_agent_app/runtime_manager.py",
-        repository / "scripts/run_pluginized_planning_acceptance.py",
-        repository / "scripts/run_pluginized_runtime_acceptance.py",
+        repository / "scripts/accept_planning.py",
+        repository / "scripts/accept_runtime.py",
     )
     retired_selection_tokens = (
         "resolve_legacy_map",
@@ -126,7 +126,7 @@ def test_default_assets_have_content_addressed_multi_pair_boundary() -> None:
     packages = [entry for pair in pairs for entry in pair["packages"]]
 
     assert index["schema_version"] == "dronedream.bundled-assets.v3"
-    assert len(pairs) == 6
+    assert len(pairs) == 29
     assert {pair["resource_id"] for pair in pairs} == {
         "dronedream-school-map",
         "dronedream-meilahti-hospital-map",
@@ -138,7 +138,7 @@ def test_default_assets_have_content_addressed_multi_pair_boundary() -> None:
     assert index["qualified_pair"] in pairs
     assert index["default_qualification_id"] == index["qualified_pair"]["qualification_id"]
     assert len({pair["qualification_id"] for pair in pairs}) == len(pairs)
-    assert len({pair["resource_id"] for pair in pairs}) == len(pairs)
+    assert len({(pair["resource_id"], pair["vehicle_resource_id"]) for pair in pairs}) == len(pairs)
     assert "bundles" not in index
     assert all(
         {entry["kind"] for entry in pair["packages"]} == {"map", "vehicle"} for pair in pairs
@@ -171,11 +171,12 @@ def test_default_assets_have_content_addressed_multi_pair_boundary() -> None:
                 assert semantic["entities"]
             else:
                 vehicle = json.loads(bundle.read("normalized/vehicle/vehicle.json"))
-                assert vehicle["collision_center_offset_model_m"] == {
-                    "x": 0.0,
-                    "y": 0.0,
-                    "z": 0.228,
-                }
+                if entry["asset_id"] == "dronedream.my-drone.v1":
+                    assert vehicle["collision_center_offset_model_m"] == {
+                        "x": 0.0,
+                        "y": 0.0,
+                        "z": 0.228,
+                    }
                 vehicle_sdf = bundle.read("normalized/vehicle/gazebo/model.sdf").decode("utf-8")
                 if "oakd-lite-depth" in vehicle["sensors"]:
                     assert "model://x500_depth" in vehicle_sdf
@@ -233,7 +234,7 @@ def test_payload_runtime_cannot_restore_retired_map_side_vehicle_geometry() -> N
     assert "vehicle_collision_center_offset" not in contract_source
     assert 'legacy.get("vehicle_collision_center_offset")' not in binding_source
 
-    default_asset_builder = (repository / "scripts/build-default-assets.py").read_text(
+    default_asset_builder = (repository / "scripts/build-assets.py").read_text(
         encoding="utf-8"
     )
     assert 'semantic.pop("simulation_bindings"' not in default_asset_builder
@@ -251,7 +252,7 @@ def test_runtime_cli_has_no_developer_machine_workspace_fallback() -> None:
     assert 'add_argument("--vehicle-diameter-m"' not in source
     assert 'add_argument("--vehicle-height-m"' not in source
 
-    staging_source = (repository / "scripts/stage-development-runtime-resources.ps1").read_text(
+    staging_source = (repository / "scripts/stage-resources.ps1").read_text(
         encoding="utf-8"
     )
     assert "Q:\\DroneDream-Workspace" not in staging_source
@@ -262,10 +263,10 @@ def test_acceptance_entrypoints_use_current_map_entity_identity() -> None:
 
     repository = Path(__file__).resolve().parents[1]
     for relative in (
-        "scripts/run_pluginized_planning_acceptance.py",
-        "scripts/run_plan_revision_acceptance.py",
-        "examples/mission_request.office_takeout.json",
-        "examples/mission_request.office_to_campus_gate.json",
+        "scripts/accept_planning.py",
+        "scripts/accept_revision.py",
+        "examples/takeout.json",
+        "examples/campus.json",
     ):
         source = (repository / relative).read_text(encoding="utf-8")
         assert "办公室无人机起降坪" not in source, relative
@@ -277,7 +278,7 @@ def test_active_controller_contract_cannot_reintroduce_inert_gain_fields() -> No
 
     repository = Path(__file__).resolve().parents[1]
     active_sources = (
-        repository / "runtime/px4_offboard_track_executor.py",
+        repository / "runtime/offboard.py",
         repository / "src/dronedream_agent_core/gazebo_adapter.py",
     )
     retired_fields = ("kp_xy", "ki_xy", "kd_xy", "disturbance_rejection")
@@ -290,8 +291,8 @@ def test_active_controller_contract_cannot_reintroduce_inert_gain_fields() -> No
 def test_active_local_control_cannot_restore_moving_goal_identity_fallback() -> None:
     repository = Path(__file__).resolve().parents[1]
     active_sources = (
-        repository / "scripts/px4_checkpoint_executor.py",
-        repository / "scripts/runtime_depth_safety_worker.py",
+        repository / "scripts/checkpoints.py",
+        repository / "scripts/perception.py",
     )
 
     for path in active_sources:
@@ -303,7 +304,7 @@ def test_current_prepared_mission_is_the_only_active_execution_default() -> None
     active_entrypoints = (
         repository / "src/dronedream_agent_core/execution.py",
         repository / "src/dronedream_agent_app/runtime_manager.py",
-        repository / "scripts/run_pluginized_runtime_acceptance.py",
+        repository / "scripts/accept_runtime.py",
     )
 
     assert PreparedMission.model_fields["schema_version"].default == (
@@ -336,23 +337,23 @@ def test_shared_runtime_submodule_cannot_supply_agent_flight_code() -> None:
     assert not (repository / "runtime/provenance.json").exists()
 
     for build_script in (
-        repository / "scripts/build-autonomy-windows.ps1",
-        repository / "scripts/stage-development-runtime-resources.ps1",
+        repository / "scripts/build-windows.ps1",
+        repository / "scripts/stage-resources.ps1",
     ):
         source = build_script.read_text(encoding="utf-8")
-        assert "write_runtime_provenance.py" in source
+        assert "write_runtime.py" in source
         assert 'Join-Path $runtimeSource "provenance.json"' not in source
 
 
 def test_release_and_development_runtime_use_one_local_policy_stager() -> None:
     repository = Path(__file__).resolve().parents[1]
-    release = (repository / "scripts/build-autonomy-windows.ps1").read_text(encoding="utf-8")
-    development = (repository / "scripts/stage-development-runtime-resources.ps1").read_text(
+    release = (repository / "scripts/build-windows.ps1").read_text(encoding="utf-8")
+    development = (repository / "scripts/stage-resources.ps1").read_text(
         encoding="utf-8"
     )
 
-    assert "stage_local_policy_runtime.py" in release
-    assert "stage_local_policy_runtime.py" in development
+    assert "stage_policy.py" in release
+    assert "stage_policy.py" in development
     assert "LocalPolicyPackage" in release
     assert "LocalPolicySimulationAdmission" in release
     assert "Copy-Item -LiteralPath $packageSource" not in development
@@ -373,10 +374,10 @@ def test_forward_visual_runtime_requires_route_tangent_heading() -> None:
         in " ".join(runtime_body.split())
     )
 
-    acceptance = (repository / "scripts/run_pluginized_runtime_acceptance.py").read_text(
+    acceptance = (repository / "scripts/accept_runtime.py").read_text(
         encoding="utf-8"
     )
-    qualification = (repository / "scripts/run_school_map_depth_qualification.py").read_text(
+    qualification = (repository / "scripts/qualify_depth.py").read_text(
         encoding="utf-8"
     )
     assert 'default="route-tangent-relative"' in acceptance
@@ -386,8 +387,8 @@ def test_forward_visual_runtime_requires_route_tangent_heading() -> None:
 def test_active_mavsdk_entrypoints_use_explicit_udpin_connection() -> None:
     repository = Path(__file__).resolve().parents[1]
     for relative in (
-        "runtime/px4_offboard_track_executor.py",
-        "scripts/px4_checkpoint_executor.py",
+        "runtime/offboard.py",
+        "scripts/checkpoints.py",
     ):
         source = (repository / relative).read_text(encoding="utf-8")
         assert '"udpin://0.0.0.0:14540"' in source, relative
@@ -396,7 +397,7 @@ def test_active_mavsdk_entrypoints_use_explicit_udpin_connection() -> None:
 
 def test_default_asset_promotion_never_uses_pinned_environment_defaults() -> None:
     repository = Path(__file__).resolve().parents[1]
-    source = (repository / "scripts/build-default-assets.py").read_text(encoding="utf-8")
+    source = (repository / "scripts/build-assets.py").read_text(encoding="utf-8")
     for argument in (
         "--gazebo-version",
         "--ros-distribution",
@@ -410,7 +411,7 @@ def test_default_vehicle_range_is_derived_from_the_verified_track() -> None:
     """A new map qualification cannot inherit the prior route's distance."""
 
     repository = Path(__file__).resolve().parents[1]
-    source = (repository / "scripts/build-default-assets.py").read_text(encoding="utf-8")
+    source = (repository / "scripts/build-assets.py").read_text(encoding="utf-8")
 
     assert "def _verified_track_distance_m(" in source
     assert "map_pair_route_m = _verified_track_distance_m(run_dir)" in source
@@ -418,7 +419,7 @@ def test_default_vehicle_range_is_derived_from_the_verified_track() -> None:
     assert "qualified_range_m = max(map_pair_route_m, independent_range_m or 0.0)" in source
     assert '"qualified_range_m": 413.213' not in source
 
-    depth_qualification = (repository / "scripts/run_school_map_depth_qualification.py").read_text(
+    depth_qualification = (repository / "scripts/qualify_depth.py").read_text(
         encoding="utf-8"
     )
     assert 'parser.add_argument("vehicle_metadata", type=Path)' in depth_qualification

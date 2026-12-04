@@ -34,7 +34,7 @@ target_link_libraries(replica-contract-test PRIVATE gz-transport13::gz-transport
   OpenSSL::Crypto)
 target_compile_options(replica-contract-test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME replica-contract COMMAND replica-contract-test)
-add_executable(replica-scene-test replica_scene_test.cpp scene_capture_test.cpp model_sdf_state_test.cpp)
+add_executable(replica-scene-test replica_scene_test.cpp scene_capture_test.cpp sdf_state_test.cpp)
 target_link_libraries(replica-scene-test PRIVATE gz-sim8::gz-sim8
   gz-transport13::gz-transport13 OpenSSL::Crypto Threads::Threads)
 target_compile_options(replica-scene-test PRIVATE -Wall -Wextra -Werror)

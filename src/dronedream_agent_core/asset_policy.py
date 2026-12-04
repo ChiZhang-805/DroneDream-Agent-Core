@@ -11,7 +11,7 @@ from .asset_packages import (
     MAX_PACKAGE_UNCOMPRESSED_BYTES,
     MAX_XML_INSPECTION_BYTES,
 )
-from .asset_pair_qualification import REQUIRED_RUNTIME_GATES
+from .pair_qualification import REQUIRED_RUNTIME_GATES
 
 
 def asset_qualification_policy() -> dict[str, object]:

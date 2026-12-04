@@ -6,9 +6,9 @@ from types import MappingProxyType
 
 from dronedream_plugin_sdk.protocol import decode_json
 
-from ..local_policy_port import compile_local_policy_features
+from ..heading_input import current_precision_heading_input
 from ..plugin_files import read_plugin_file
-from ..precision_heading_input import current_precision_heading_input
+from ..policy_port import compile_local_policy_features
 
 
 @dataclass(frozen=True)
@@ -50,8 +50,12 @@ def read_heading_admission_inputs(path):
     content = read_plugin_file(path, limit=256 * 1024**2)
     records = {}
     for index, line in enumerate(BytesIO(content)):
-        if (index >= 250000 or not line.strip() or len(line) > 4 * 1024**2
-                or not line.endswith(b"\n")):
+        if (
+            index >= 250000
+            or not line.strip()
+            or len(line) > 4 * 1024**2
+            or not line.endswith(b"\n")
+        ):
             raise ValueError("HEADING_ADMISSION_SOURCE_LIMIT_INVALID")
         row = decode_json(line, limit=4 * 1024**2)
         if type(row) is not dict or set(row) != {"snapshot", "recorded_at_unix_ms"}:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from dronedream_agent_app.harness_design_service import HarnessDesignService
+from dronedream_agent_app.harness_design import HarnessDesignService
 from dronedream_agent_app.plugin_manager import PluginManager
 from dronedream_agent_app.storage import AppStore
 from dronedream_agent_core.model_harness.design import HarnessEditOperation

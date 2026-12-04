@@ -80,10 +80,10 @@ from .domain_actions import action_by_id, action_ids, merge_action_packs, moveme
 from .evidence import EvidenceChain
 from .extensions import ExtensionExecutionError, ExtensionRegistry
 from .hashing import sha256_json
+from .launch_binding import prepare_mission_launch
 from .lifecycle import LifecycleTransitionError
 from .map_reasoning import build_map_reasoning_context
-from .mission_launch_binding import prepare_mission_launch
-from .mission_map_refinement import GroundMapPreparation
+from .mission_refinement import GroundMapPreparation
 from .model_harness.boundary import HarnessInputEnvelope
 from .model_harness.graph import (
     HarnessGraphError,
@@ -101,7 +101,11 @@ from .model_harness.model_port import (
     StructuredCallResult,
     StructuredModelPort,
 )
-from .navigation_readiness import assess_navigation_readiness, enforce_environment_readiness
+from .navigation_readiness import (
+    assess_navigation_readiness,
+    enforce_environment_readiness,
+    static_gazebo_world_sha256,
+)
 from .plugin_api import (
     ToolEnvironment,
     build_discovered_extension_registry,
@@ -151,9 +155,7 @@ def _route_planner_catalog(registry: ToolRegistry) -> list[dict[str, object]]:
         {
             "tool_id": str(item["tool_id"]),
             "algorithm": item["routing_metadata"].get("algorithm", "unspecified"),
-            "objective_profile": item["routing_metadata"].get(
-                "objective_profile", "unspecified"
-            ),
+            "objective_profile": item["routing_metadata"].get("objective_profile", "unspecified"),
             "best_for": list(item["routing_metadata"].get("best_for", [])),
             "tradeoffs": list(item["routing_metadata"].get("tradeoffs", [])),
         }
@@ -163,6 +165,8 @@ def _route_planner_catalog(registry: ToolRegistry) -> list[dict[str, object]]:
         and isinstance(item.get("routing_metadata"), dict)
     ]
     return catalog
+
+
 IMMUTABLE_SAFETY_RULES = [
     "Model output never has direct actuator authority.",
     "Unknown or unavailable critical telemetry causes a bounded hold and recovery attempt.",
@@ -845,6 +849,15 @@ def _intent_map_catalog_view(
         )
     ][:16]
 
+    entities_by_alias: dict[str, set[str]] = {}
+    for entity in catalog.entities:
+        for alias in entity.aliases:
+            entities_by_alias.setdefault(alias.casefold(), set()).add(entity.entity_id)
+    landmarks_by_alias: dict[str, set[str]] = {}
+    for landmark in catalog.planar_landmarks:
+        for alias in landmark.aliases:
+            landmarks_by_alias.setdefault(alias.casefold(), set()).add(landmark.entity_id)
+
     view = {
         "schema_version": catalog.schema_version,
         "scene_id": catalog.scene_id,
@@ -862,6 +875,14 @@ def _intent_map_catalog_view(
                 "aliases": compact_aliases(landmark.aliases),
                 "semantic": landmark.semantic,
                 "flight_target_available": False,
+                "registered_entities_with_matching_alias": sorted(
+                    {
+                        entity_id
+                        for alias in landmark.aliases
+                        if len(landmarks_by_alias[alias.casefold()]) == 1
+                        for entity_id in entities_by_alias.get(alias.casefold(), ())
+                    }
+                ),
             }
             for landmark in mentioned_planar_landmarks
         ],
@@ -1544,7 +1565,8 @@ def _bind_task_graph_action_contracts(
                 task.model_copy(
                     update={
                         "success_evidence": list(
-                            definitions[task.action].required_success_evidence),
+                            definitions[task.action].required_success_evidence
+                        ),
                         "arguments": contract_arguments(task),
                     }
                 )
@@ -1839,8 +1861,7 @@ def _validate_semantic_plan(
     if not plan.route_planner_tool_ids:
         raise MissionPreparationBlocked("SEMANTIC_PLAN_ROUTE_PLANNER_SELECTION_REQUIRED")
     if available_route_planner_ids is not None and any(
-        tool_id not in available_route_planner_ids
-        for tool_id in plan.route_planner_tool_ids
+        tool_id not in available_route_planner_ids for tool_id in plan.route_planner_tool_ids
     ):
         raise MissionPreparationBlocked("SEMANTIC_PLAN_ROUTE_PLANNER_UNAVAILABLE")
     if any(
@@ -2070,8 +2091,7 @@ def _normalize_plan_critique(
             }
         )
     if (
-        selected_alternative.strategy_tool_id
-        == "planning.candidate-metric-geometry.candidate"
+        selected_alternative.strategy_tool_id == "planning.candidate-metric-geometry.candidate"
         and selected_alternative.feasible
         and selected_alternative.clearance.accepted
     ):
@@ -2513,6 +2533,8 @@ class MissionOrchestrator:
         vehicle_asset_id: str,
         vehicle: VehicleAsset,
         context_store: ContextStore,
+        verified_simulation_pair: MissionAssetPairQualificationBinding | None = None,
+        simulation_world_sdf: Path | None = None,
         primary_port: StructuredModelPort | None = None,
         critic_port: StructuredModelPort | None = None,
         model_ports: dict[str, StructuredModelPort] | None = None,
@@ -2540,6 +2562,8 @@ class MissionOrchestrator:
             raise ValueError("vehicle metadata does not match vehicle_asset_id")
         self.vehicle = _artifact_snapshot(vehicle, VehicleAsset)
         self.context_store = context_store
+        self.verified_simulation_pair = verified_simulation_pair
+        self.simulation_world_sdf = simulation_world_sdf
         if (tool_registry is None) != (plugin_snapshot is None):
             raise ValueError("tool_registry and plugin_snapshot must be supplied together")
         if tool_registry is None or plugin_snapshot is None:
@@ -3197,6 +3221,7 @@ class MissionOrchestrator:
             raise LifecycleTransitionError("ACTIVE_EXECUTION_REJECTS_PREFLIGHT_REPLAN")
         evidence = EvidenceChain(output_dir / "evidence.jsonl")
         raw_pair_binding = request.input_metadata.get("asset_pair_qualification")
+        verified_simulation_pair = None
         if raw_pair_binding is not None:
             try:
                 pair_binding = _artifact_snapshot(
@@ -3215,6 +3240,22 @@ class MissionOrchestrator:
                 "mission.asset-pair-qualification",
                 pair_binding.model_dump(mode="json"),
             )
+            # Only the verified asset store may attest the selected package versions.
+            # A binding copied into a request or replayed for another revision grants nothing.
+            selected_versions = request.input_metadata.get("asset_versions")
+            if self.verified_simulation_pair is not None:
+                if self.verified_simulation_pair != pair_binding or selected_versions != {
+                    "map": {
+                        "asset_id": pair_binding.map_asset_id,
+                        "content_sha256": pair_binding.map_qualified_content_sha256,
+                    },
+                    "vehicle": {
+                        "asset_id": pair_binding.vehicle_asset_id,
+                        "content_sha256": pair_binding.vehicle_qualified_content_sha256,
+                    },
+                }:
+                    raise MissionPreparationBlocked("ASSET_PAIR_QUALIFICATION_IDENTITY_MISMATCH")
+                verified_simulation_pair = self.verified_simulation_pair
         self._hook_receipts = list(self._initial_hook_receipts)
         for receipt in self._initial_hook_receipts:
             evidence.append(
@@ -3638,6 +3679,7 @@ class MissionOrchestrator:
             self.map_catalog,
             self.semantic_path,
             self.vehicle,
+            verified_simulation_pair=verified_simulation_pair,
         )
         _write_artifact(output_dir / "00-model-map-context.json", general_map_context)
         _write_artifact(output_dir / "00-navigation-readiness.json", navigation_readiness)
@@ -3794,8 +3836,7 @@ class MissionOrchestrator:
                 intent_reviews.append(normalized_review)
             intent_critique = IntentCritique(
                 accepted=(
-                    all(review.accepted for review in intent_reviews)
-                    if intent_reviews else True
+                    all(review.accepted for review in intent_reviews) if intent_reviews else True
                 ),
                 issue_codes=list(
                     dict.fromkeys(code for review in intent_reviews for code in review.issue_codes)
@@ -3889,8 +3930,11 @@ class MissionOrchestrator:
         # digest. Never edit the selected asset or leave tools on the old snapshot.
         map_refinement_receipt = None
         if self.map_refinement is not None:
-            refined = self.map_refinement(resolved_nodes, output_dir,
-                max(0, self._model_call_budget - self._model_call_count - 4))
+            refined = self.map_refinement(
+                resolved_nodes,
+                output_dir,
+                max(0, self._model_call_budget - self._model_call_count - 4),
+            )
             self._model_call_count += refined.physical_calls
             for raw_call in refined.model_calls:
                 call = ModelCallRecord.model_validate(raw_call)
@@ -3902,34 +3946,55 @@ class MissionOrchestrator:
                 self.semantic_path = refined.semantic_path
                 semantic_sha256 = _file_sha256(self.semantic_path)
                 self.map_catalog = load_map_catalog(
-                    self.semantic_path, qualified_graph=self.map_graph)
+                    self.semantic_path, qualified_graph=self.map_graph
+                )
                 assert self.tool_registry_factory is not None
                 self.tool_registry = self.tool_registry_factory(self.semantic_path)
-                self.tool_registry.configure_extensions(self.extension_registry,
-                    receipt_sink=lambda receipts: self._record_hook_receipts(receipts, evidence))
+                self.tool_registry.configure_extensions(
+                    self.extension_registry,
+                    receipt_sink=lambda receipts: self._record_hook_receipts(receipts, evidence),
+                )
                 navigation_readiness = assess_navigation_readiness(
-                    self.map_graph, self.map_catalog, self.semantic_path, self.vehicle)
-                evidence.append("mission.refined-navigation-readiness",
-                                navigation_readiness.model_dump(mode="json"))
+                    self.map_graph, self.map_catalog, self.semantic_path, self.vehicle
+                )
+                evidence.append(
+                    "mission.refined-navigation-readiness",
+                    navigation_readiness.model_dump(mode="json"),
+                )
         # The accepted named start controls the real spawn and local PX4 frame,
         # not just a label in the plan. Keep the selected map untouched.
         launch_path, launch_receipt = prepare_mission_launch(
-            semantic_path=self.semantic_path, graph=self.map_graph, vehicle=self.vehicle,
-            start_node=resolved_nodes[0], intent_sha256=sha256_json(intent), output_dir=output_dir)
+            semantic_path=self.semantic_path,
+            graph=self.map_graph,
+            vehicle=self.vehicle,
+            start_node=resolved_nodes[0],
+            intent_sha256=sha256_json(intent),
+            output_dir=output_dir,
+        )
         if launch_receipt is not None:
             self.semantic_path = launch_path
             semantic_sha256 = _file_sha256(launch_path)
             self.map_catalog = load_map_catalog(launch_path, qualified_graph=self.map_graph)
             self.tool_registry = (
-                self.tool_registry_factory(launch_path) if self.tool_registry_factory is not None
-                else build_snapshot_tool_registry(ToolEnvironment(
-                    map_graph=self.map_graph, semantic_path=launch_path,
-                    vehicle_diameter_m=self.vehicle.body_radius_m * 2,
-                    vehicle_height_m=self.vehicle.body_height_m, vehicle=self.vehicle,
-                    waypoint_hold_seconds=self.config.waypoint_hold_seconds,
-                    planning_phase="initial"), self.plugin_snapshot))
-            self.tool_registry.configure_extensions(self.extension_registry,
-                receipt_sink=lambda receipts: self._record_hook_receipts(receipts, evidence))
+                self.tool_registry_factory(launch_path)
+                if self.tool_registry_factory is not None
+                else build_snapshot_tool_registry(
+                    ToolEnvironment(
+                        map_graph=self.map_graph,
+                        semantic_path=launch_path,
+                        vehicle_diameter_m=self.vehicle.body_radius_m * 2,
+                        vehicle_height_m=self.vehicle.body_height_m,
+                        vehicle=self.vehicle,
+                        waypoint_hold_seconds=self.config.waypoint_hold_seconds,
+                        planning_phase="initial",
+                    ),
+                    self.plugin_snapshot,
+                )
+            )
+            self.tool_registry.configure_extensions(
+                self.extension_registry,
+                receipt_sink=lambda receipts: self._record_hook_receipts(receipts, evidence),
+            )
             evidence.append("mission.launch-binding", launch_receipt)
         contract = MissionContract(
             contract_id=f"mission-{uuid4().hex[:24]}",
@@ -3960,17 +4025,24 @@ class MissionOrchestrator:
         )
         if map_refinement_receipt is not None:
             focused_map_context["source_of_truth"] = (
-                "qualified-physical-world-with-observed-ground-supplement")
+                "qualified-physical-world-with-observed-ground-supplement"
+            )
             focused_map_context["observed_ground_refinement"] = {
                 "state": "route-ready",
                 "semantic_sha256": semantic_sha256,
                 "qualification": map_refinement_receipt["qualification"],
                 "topology_note": (
-                    "Graph edges may be incomplete; ground geometry routes are checked."),
-                "routes": [{"start_node": item["start_node"], "goal_node": item["goal_node"],
-                    "route_sha256": item["route_sha256"],
-                    "minimum_clearance_m": item["clearance"]["minimum_clearance_m"]}
-                    for item in map_refinement_receipt["route_checks"]],
+                    "Graph edges may be incomplete; ground geometry routes are checked."
+                ),
+                "routes": [
+                    {
+                        "start_node": item["start_node"],
+                        "goal_node": item["goal_node"],
+                        "route_sha256": item["route_sha256"],
+                        "minimum_clearance_m": item["clearance"]["minimum_clearance_m"],
+                    }
+                    for item in map_refinement_receipt["route_checks"]
+                ],
             }
         semantic_planning_map_context = _semantic_planning_map_view(
             focused_map_context,
@@ -3994,9 +4066,7 @@ class MissionOrchestrator:
 
         registry = self.tool_registry
         route_planner_catalog = _route_planner_catalog(registry)
-        available_route_planner_ids = {
-            str(item["tool_id"]) for item in route_planner_catalog
-        }
+        available_route_planner_ids = {str(item["tool_id"]) for item in route_planner_catalog}
         if not available_route_planner_ids:
             raise MissionPreparationBlocked("ROUTE_PLANNER_CATALOG_EMPTY")
         plugin_advice: list[dict[str, object]] = []
@@ -4032,9 +4102,12 @@ class MissionOrchestrator:
             remaining_calls = min(
                 self.config.maximum_plugin_calls,
                 self.config.maximum_optional_tool_calls,
-                int(harness_policies["budget"].get(
-                    "maximum_tool_calls", self.config.maximum_optional_tool_calls,
-                )),
+                int(
+                    harness_policies["budget"].get(
+                        "maximum_tool_calls",
+                        self.config.maximum_optional_tool_calls,
+                    )
+                ),
             )
             completed_tools: set[str] = set()
             attempted_inputs: set[tuple[str, str]] = set()
@@ -4097,14 +4170,17 @@ class MissionOrchestrator:
                         result["issue_codes"] = receipt.issue_codes
                     else:
                         completed_tools.add(invocation.tool_id)
-                        result.update({
-                            "accepted": True,
-                            "output": (
-                                output.model_dump(mode="json")
-                                if hasattr(output, "model_dump") else output
-                            ),
-                            "output_sha256": receipt.output_sha256,
-                        })
+                        result.update(
+                            {
+                                "accepted": True,
+                                "output": (
+                                    output.model_dump(mode="json")
+                                    if hasattr(output, "model_dump")
+                                    else output
+                                ),
+                                "output_sha256": receipt.output_sha256,
+                            }
+                        )
                     self._record_tool(
                         receipt,
                         conversation_id=request.conversation_id,
@@ -4179,6 +4255,14 @@ class MissionOrchestrator:
             "planning.specialists",
             {"contributions": [value.model_dump(mode="json") for value in planning_contributions]},
         )
+        static_world_digest = None
+        if (
+            intent.environment_mode == "qualified-static-map"
+            and verified_simulation_pair
+            and navigation_readiness.qualified_static_simulation_ready
+            and self.simulation_world_sdf is not None
+        ):
+            static_world_digest = static_gazebo_world_sha256(self.simulation_world_sdf)
         plan_feedback: dict[str, object] | None = None
         accepted_values: (
             tuple[
@@ -4195,55 +4279,68 @@ class MissionOrchestrator:
             ]
             | None
         ) = None
+        reusable_task_graph: TaskGraph | None = None
         planning_attempts = 0
         for planning_attempts in range(1, self.config.max_planning_rounds + 1):
-            decomposed = self._call(
-                port=self.primary,
-                role="task_decomposer",
-                output_type=TaskGraphArtifact,
-                instructions=TASK_DECOMPOSER,
-                input_artifact={
-                    "round": planning_attempts,
-                    "mission_contract": contract.model_dump(mode="json"),
-                    "available_node_ids": [node.node_id for node in self.map_graph.nodes],
-                    "domain_action_catalog": decomposition_action_catalog,
-                    "runtime_action_adapter_catalog": runtime_action_availability,
-                    "tool_advice": plugin_advice,
-                    "harness_profile": harness_profile,
-                    "planning_hard_constraints": [
-                        constraint
-                        for contribution in planning_contributions
-                        if contribution.applicable
-                        for constraint in contribution.hard_constraints
-                    ],
-                    "previous_plan_critique": plan_feedback,
-                },
-                conversation_id=request.conversation_id,
-                evidence=evidence,
-            )
-            model_calls.extend(_model_records(decomposed))
-            task_graph = self._invoke_extension_pipeline(
-                "planning.task-transformers",
-                "transform_task_graph",
-                decomposed.artifact.graph,
-                evidence=evidence,
-                degrade_on_error=True,
-                contract=contract,
-                map_graph=self.map_graph,
-                planning_round=planning_attempts,
-            )
-            task_graph = _artifact_snapshot(task_graph, TaskGraph)
-            unbound_task_graph_sha256 = sha256_json(task_graph)
-            task_graph = _bind_task_graph_action_contracts(task_graph, domain_actions)
-            evidence.append(
-                "planning.task-action-contracts-bound",
-                {
-                    "model_task_graph_sha256": unbound_task_graph_sha256,
-                    "bound_task_graph_sha256": sha256_json(task_graph),
-                    "domain_action_catalog_sha256": sha256_json(domain_actions),
-                    "bound_task_ids": [task.task_id for task in task_graph.nodes],
-                },
-            )
+            if reusable_task_graph is not None:
+                task_graph = _artifact_snapshot(reusable_task_graph, TaskGraph)
+                reusable_task_graph = None
+                evidence.append(
+                    "planning.task-graph-reused",
+                    {
+                        "round": planning_attempts,
+                        "task_graph_sha256": sha256_json(task_graph),
+                        "reason": "semantic-plan-validation-retry",
+                    },
+                )
+            else:
+                decomposed = self._call(
+                    port=self.primary,
+                    role="task_decomposer",
+                    output_type=TaskGraphArtifact,
+                    instructions=TASK_DECOMPOSER,
+                    input_artifact={
+                        "round": planning_attempts,
+                        "mission_contract": contract.model_dump(mode="json"),
+                        "available_node_ids": [node.node_id for node in self.map_graph.nodes],
+                        "domain_action_catalog": decomposition_action_catalog,
+                        "runtime_action_adapter_catalog": runtime_action_availability,
+                        "tool_advice": plugin_advice,
+                        "harness_profile": harness_profile,
+                        "planning_hard_constraints": [
+                            constraint
+                            for contribution in planning_contributions
+                            if contribution.applicable
+                            for constraint in contribution.hard_constraints
+                        ],
+                        "previous_plan_critique": plan_feedback,
+                    },
+                    conversation_id=request.conversation_id,
+                    evidence=evidence,
+                )
+                model_calls.extend(_model_records(decomposed))
+                task_graph = self._invoke_extension_pipeline(
+                    "planning.task-transformers",
+                    "transform_task_graph",
+                    decomposed.artifact.graph,
+                    evidence=evidence,
+                    degrade_on_error=True,
+                    contract=contract,
+                    map_graph=self.map_graph,
+                    planning_round=planning_attempts,
+                )
+                task_graph = _artifact_snapshot(task_graph, TaskGraph)
+                unbound_task_graph_sha256 = sha256_json(task_graph)
+                task_graph = _bind_task_graph_action_contracts(task_graph, domain_actions)
+                evidence.append(
+                    "planning.task-action-contracts-bound",
+                    {
+                        "model_task_graph_sha256": unbound_task_graph_sha256,
+                        "bound_task_graph_sha256": sha256_json(task_graph),
+                        "domain_action_catalog_sha256": sha256_json(domain_actions),
+                        "bound_task_ids": [task.task_id for task in task_graph.nodes],
+                    },
+                )
             try:
                 _validate_task_graph(task_graph, contract, self.map_graph, domain_actions)
             except MissionPreparationBlocked as exc:
@@ -4319,12 +4416,24 @@ class MissionOrchestrator:
                     self.vehicle,
                     available_route_planner_ids,
                 )
+                movement_actions = movement_action_ids(domain_actions)
+                movement_targets = [
+                    task.target_node for task in task_graph.nodes if task.action in movement_actions
+                ]
+                if sorted(movement_targets) != sorted(semantic_plan.ordered_targets):
+                    raise MissionPreparationBlocked("TASK_GRAPH_UNSCHEDULED_MOVEMENT")
             except MissionPreparationBlocked as exc:
+                # This attempt has already validated the task DAG. Repair only
+                # the downstream semantic plan unless its movement obligations
+                # conflict with that DAG. Reuse lasts one retry in this prepare.
+                if str(exc) != "TASK_GRAPH_UNSCHEDULED_MOVEMENT":
+                    reusable_task_graph = _artifact_snapshot(task_graph, TaskGraph)
                 plan_feedback = {
                     "accepted": False,
                     "issue_codes": [str(exc)],
                     "repair_instructions": [
                         "Repair the ordered targets and speeds within vehicle_speed_envelope; "
+                        "schedule each movement task exactly once at its registered target; "
                         "geometry remains tool-owned."
                     ],
                 }
@@ -4766,6 +4875,7 @@ class MissionOrchestrator:
                     domain_actions=domain_actions,
                     adapter_catalog=runtime_action_adapters,
                     checkpoints=runtime_checkpoints,
+                    map_graph=self.map_graph,
                     vehicle=self.vehicle,
                     vehicle_sdf=self.vehicle_sdf,
                 )
@@ -4905,6 +5015,12 @@ class MissionOrchestrator:
                 },
                 "planning_evidence_scope": {
                     "phase": "pre_execution_planning",
+                    "requested_environment_mode": intent.environment_mode,
+                    "simulation_pair_receipt_sha256": (
+                        verified_simulation_pair.receipt_sha256
+                        if verified_simulation_pair
+                        else None
+                    ),
                     "present_evidence_must_be_hash_bound": True,
                     "future_runtime_evidence_is_expected_after_confirmation": True,
                     "future_runtime_evidence": [
@@ -4963,6 +5079,34 @@ class MissionOrchestrator:
                 "harness_profile": harness_profile,
             }
             for review_index in range(1, self.config.plan_reviews_per_round + 1):
+                if static_world_digest is not None:
+                    plan_review_input["navigation_readiness"] = {
+                        "scope": (
+                            "prepare a plan for an exact qualified pair in a static Gazebo world"
+                        ),
+                        "static_world_sdf_sha256": static_world_digest,
+                        "simulation_pair_receipt_sha256": verified_simulation_pair.receipt_sha256,
+                        "static_map_planning_ready": navigation_readiness.static_map_planning_ready,
+                        "static_collision_geometry_ready": (
+                            navigation_readiness.static_collision_geometry_ready
+                        ),
+                        "qualified_static_simulation_ready": (
+                            navigation_readiness.qualified_static_simulation_ready
+                        ),
+                        "execution_authorized_by_this_review": False,
+                        "runtime_obligations": (
+                            "User confirmation, live simulation preflight, sensor freshness, "
+                            "checkpoints, return and observed landing."
+                        ),
+                        "outside_requested_mode": {
+                            "known_dynamic_map_autonomy_ready": (
+                                navigation_readiness.known_dynamic_map_autonomy_ready
+                            ),
+                            "arbitrary_indoor_autonomy_ready": (
+                                navigation_readiness.arbitrary_indoor_autonomy_ready
+                            ),
+                        },
+                    }
                 critique = self._call(
                     port=self.critic,
                     role="plan_critic",
@@ -5006,8 +5150,7 @@ class MissionOrchestrator:
                 plan_reviews.append(normalized_review)
             plan_critique = PlanCritique(
                 accepted=(
-                    all(review.accepted for review in plan_reviews)
-                    if plan_reviews else True
+                    all(review.accepted for review in plan_reviews) if plan_reviews else True
                 ),
                 issue_codes=list(
                     dict.fromkeys(code for review in plan_reviews for code in review.issue_codes)

@@ -8,11 +8,11 @@ from unittest.mock import Mock
 
 import pytest
 from control_fixtures import qualified_pilot_metrics
-from test_local_policy_augmentation import _sample, _write_risk_dataset
-from test_local_policy_composition import _write_base_package
+from test_policy_augmentation import _sample, _write_risk_dataset
+from test_policy_composition import _write_base_package
 
-from dronedream_agent_core import local_policy_training as training
-from scripts import augment_local_policy_package as cli
+from dronedream_agent_core import policy_training as training
+from scripts import augment_policy as cli
 
 
 # 功能：
@@ -65,7 +65,7 @@ def augmentation_case(tmp_path, monkeypatch):
     metric = qualified_pilot_metrics()
     model = training._new_model(training.LocalPolicyTrainingConfig(hidden_feature_count=8))
     optimizer = Mock(return_value=(model, metric))
-    monkeypatch.setattr(cli, "train_local_policy", optimizer)
+    monkeypatch.setattr(cli, 'train_local_policy', optimizer)
     monkeypatch.setattr(cli, "evaluate_local_policy", Mock(return_value=metric))
     monkeypatch.setattr(sys, "argv", argv)
     case = SimpleNamespace(

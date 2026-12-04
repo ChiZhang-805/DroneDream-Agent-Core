@@ -16,7 +16,6 @@ from dronedream_agent_core.contracts import (
     Vector3,
 )
 from dronedream_agent_core.hashing import sha256_json
-from dronedream_agent_core.local_world_model import MetricVoxelMap
 from dronedream_agent_core.model_harness.model_port import ModelInvocationError
 from dronedream_agent_core.perception_runtime import (
     EventDrivenIndoorNavigationCoordinator,
@@ -29,10 +28,11 @@ from dronedream_agent_core.perception_runtime import (
     request_text_navigation_decision,
     validate_text_navigation_decision,
 )
-from dronedream_agent_core.runtime_sensor_contracts import (
+from dronedream_agent_core.sensor_contracts import (
     RuntimeSensorContract,
     RuntimeSensorRegistry,
 )
+from dronedream_agent_core.world_model import MetricVoxelMap
 
 
 def test_revalidated_controller_lookahead_can_cross_multiple_voxels() -> None:
@@ -71,23 +71,38 @@ def test_event_driven_navigation_rejects_unbounded_controller_lookahead() -> Non
         )
 
 
-@pytest.mark.parametrize("field", [
-    "maximum_stream_age_seconds", "maximum_localization_covariance_m2",
-    "maximum_sensor_offset_m", "maximum_dynamic_speed_mps",
-    "maximum_dynamic_acceleration_mps2", "maximum_dynamic_innovation_m",
-])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "maximum_stream_age_seconds",
+        "maximum_localization_covariance_m2",
+        "maximum_sensor_offset_m",
+        "maximum_dynamic_speed_mps",
+        "maximum_dynamic_acceleration_mps2",
+        "maximum_dynamic_innovation_m",
+    ],
+)
 @pytest.mark.parametrize("value", [math.nan, math.inf, True])
 def test_fusion_rejects_nonphysical_limit_configuration(field, value):
     with pytest.raises(ValueError):
-        RuntimePerceptionFusion(world=_world(), accepted_sensor_ids={"front-lidar"},
-                                **{field: value})
+        RuntimePerceptionFusion(
+            world=_world(), accepted_sensor_ids={"front-lidar"}, **{field: value}
+        )
 
 
-@pytest.mark.parametrize("field", [
-    "required_clearance_m", "candidate_speed_mps", "vehicle_radius_m", "vehicle_height_m",
-    "maximum_decision_age_seconds", "control_lease_seconds", "maximum_revalidation_seconds",
-    "maximum_snapshot_planning_seconds",
-])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "required_clearance_m",
+        "candidate_speed_mps",
+        "vehicle_radius_m",
+        "vehicle_height_m",
+        "maximum_decision_age_seconds",
+        "control_lease_seconds",
+        "maximum_revalidation_seconds",
+        "maximum_snapshot_planning_seconds",
+    ],
+)
 @pytest.mark.parametrize("value", [math.nan, math.inf, True])
 def test_coordinator_rejects_nonphysical_configuration_before_starting_worker(field, value):
     fusion = RuntimePerceptionFusion(world=_world(), accepted_sensor_ids={"front-lidar"})
@@ -95,7 +110,9 @@ def test_coordinator_rejects_nonphysical_configuration_before_starting_worker(fi
     try:
         with pytest.raises(ValueError):
             coordinator = EventDrivenIndoorNavigationCoordinator(
-                fusion=fusion, port=SimpleNamespace(), **{"required_clearance_m": 0, field: value},
+                fusion=fusion,
+                port=SimpleNamespace(),
+                **{"required_clearance_m": 0, field: value},
             )
     finally:
         if coordinator is not None:
@@ -208,36 +225,46 @@ def test_continuous_deadline_uses_original_sources_and_quarantines_late_job(monk
     from control_fixtures import complete_feature_snapshot
 
     fusion = RuntimePerceptionFusion(
-        world=_world(), accepted_sensor_ids={"front-lidar"}, minimum_rays_per_frame=8,
+        world=_world(),
+        accepted_sensor_ids={"front-lidar"},
+        minimum_rays_per_frame=8,
     )
     fusion.ingest(_frame(), now_unix_ms=1_000)
     coordinator = EventDrivenIndoorNavigationCoordinator(
-        fusion=fusion, port=SimpleNamespace(invocation_timeout_seconds=60),
-        required_clearance_m=0, maximum_decision_age_seconds=12, control_lease_seconds=15,
+        fusion=fusion,
+        port=SimpleNamespace(invocation_timeout_seconds=60),
+        required_clearance_m=0,
+        maximum_decision_age_seconds=12,
+        control_lease_seconds=15,
         control_output_mode="normalized-body-velocity",
     )
     future = Future()
     assert future.set_running_or_notify_cancel()
     monkeypatch.setattr(coordinator._executor, "submit", lambda *args, **kwargs: future)
     try:
-        assert coordinator._next_invocation_age_limit_seconds() == .25
-        assert coordinator.control_lease_seconds == .25
+        assert coordinator._next_invocation_age_limit_seconds() == 0.25
+        assert coordinator.control_lease_seconds == 0.25
         result = coordinator.schedule(
-            goal_position_m=Vector3(x=3.75, y=.25, z=.25), now_unix_ms=1_100,
+            goal_position_m=Vector3(x=3.75, y=0.25, z=0.25),
+            now_unix_ms=1_100,
             trigger="periodic",
             realtime_feature_snapshot=complete_feature_snapshot().model_dump(mode="json"),
         )
         assert result is None
-        assert coordinator._pending.maximum_decision_age_seconds == .15
+        assert coordinator._pending.maximum_decision_age_seconds == 0.15
         receipt = coordinator.poll(now_unix_ms=1_251)
         assert receipt.hold_reason == "MODEL_NAVIGATION_INVOCATION_TIMEOUT"
         assert coordinator.request_pending
         assert coordinator._executor_generation == 0
         for _ in range(20):
-            assert coordinator.schedule(
-                goal_position_m=Vector3(x=3.75, y=.25, z=.25), now_unix_ms=1_255,
-                trigger="periodic",
-            ) is None
+            assert (
+                coordinator.schedule(
+                    goal_position_m=Vector3(x=3.75, y=0.25, z=0.25),
+                    now_unix_ms=1_255,
+                    trigger="periodic",
+                )
+                is None
+            )
         assert coordinator._sequence == 1
         future.set_result(None)
         assert not coordinator.request_pending
@@ -246,15 +273,202 @@ def test_continuous_deadline_uses_original_sources_and_quarantines_late_job(monk
         coordinator.close()
 
 
+@pytest.mark.parametrize("mode", ["normalized-body-velocity", "legacy-candidate-selection"])
+@pytest.mark.parametrize("change", ["position", "epoch"])
+def test_goal_change_retires_running_inference_without_concurrent_replacement(
+    monkeypatch,
+    mode,
+    change,
+):
+    from concurrent.futures import Future
+
+    from control_fixtures import complete_feature_snapshot
+
+    fusion = RuntimePerceptionFusion(
+        world=_world(), accepted_sensor_ids={"front-lidar"}, minimum_rays_per_frame=8
+    )
+    fusion.ingest(_frame(), now_unix_ms=1_000)
+    resets = []
+    coordinator = EventDrivenIndoorNavigationCoordinator(
+        fusion=fusion,
+        port=SimpleNamespace(reset_transport=lambda: resets.append(True)),
+        required_clearance_m=0,
+        control_output_mode=mode,
+    )
+    future = Future()
+    assert future.set_running_or_notify_cancel()
+    submitted = []
+    monkeypatch.setattr(
+        coordinator._executor, "submit", lambda *args, **kwargs: submitted.append(True) or future
+    )
+    goal = Vector3(x=3.75, y=0.25, z=0.25)
+    new_goal = Vector3(x=2.0, y=0.25, z=0.25) if change == "position" else goal
+    new_epoch = "goal-b" if change == "epoch" else "goal-a"
+    try:
+        coordinator.schedule(
+            goal_position_m=goal,
+            navigation_goal_id="goal-a",
+            now_unix_ms=1_100,
+            trigger="initial",
+            realtime_feature_snapshot=complete_feature_snapshot().model_dump(mode="json")
+            if mode == "normalized-body-velocity"
+            else None,
+        )
+        assert (
+            coordinator.poll(
+                now_unix_ms=1_101, current_goal_position_m=goal, current_navigation_goal_id="goal-a"
+            )
+            is None
+        )
+        # A previous accepted decision must lose authority even if only coordinates change.
+        coordinator._active_navigation_goal_id = "goal-a"
+        coordinator._active_path = (Vector3(x=0.25, y=0.25, z=0.25), goal)
+        coordinator._active_path_until_unix_ms = 2_000
+        receipt = coordinator.poll(
+            now_unix_ms=1_102,
+            current_goal_position_m=new_goal,
+            current_navigation_goal_id=new_epoch,
+        )
+        assert receipt.hold_reason == "MODEL_NAVIGATION_GOAL_CHANGED_DURING_CALL"
+        assert receipt.model_action == "superseded"
+        assert coordinator.request_pending  # The running backend still owns its sole slot.
+        assert resets == ([] if mode == "normalized-body-velocity" else [True])
+        directive = coordinator.controller_directive(
+            current_position_m=Vector3(x=0.25, y=0.25, z=0.25),
+            fallback_target_m=new_goal,
+            now_unix_ms=1_103,
+            navigation_goal_id=new_epoch,
+        )
+        assert not directive.model_navigation_authorized
+        coordinator.schedule(
+            goal_position_m=new_goal,
+            navigation_goal_id=new_epoch,
+            now_unix_ms=1_104,
+            trigger="goal-amended",
+        )
+        assert len(submitted) == 1
+        future.set_result(
+            perception_runtime._NavigationWorkerResult(
+                snapshot=None, discarded_call_record=SimpleNamespace(call_id="superseded-call")
+            )
+        )
+        assert coordinator.pop_model_call_record().call_id == "superseded-call"
+        assert coordinator.poll(now_unix_ms=1_105) is None
+        assert not coordinator.request_pending
+    finally:
+        coordinator.close()
+
+
+@pytest.mark.parametrize("change", ["position", "epoch"])
+def test_goal_change_retires_running_path_revalidation(monkeypatch, change):
+    from concurrent.futures import Future
+
+    fusion = RuntimePerceptionFusion(
+        world=_world(), accepted_sensor_ids={"front-lidar"}, minimum_rays_per_frame=8
+    )
+    fusion.ingest(_frame(), now_unix_ms=1_000)
+    calls, resets = [], []
+
+    class Port:
+        def reset_transport(self):
+            resets.append(True)
+
+        def call(self, **kwargs):
+            calls.append(kwargs)
+            snapshot = kwargs["input_artifact"]["text_navigation_snapshot"]
+            return SimpleNamespace(
+                artifact=TextNavigationDecision(
+                    snapshot_sha256=snapshot["snapshot_sha256"],
+                    action="select-candidate",
+                    selected_candidate_id=snapshot["authorized_candidate_paths"][0]["candidate_id"],
+                    rationale_summary="Follow an authorized corridor.",
+                ),
+                record=SimpleNamespace(call_id=f"call-{len(calls)}"),
+            )
+
+    coordinator = EventDrivenIndoorNavigationCoordinator(
+        fusion=fusion, port=Port(), required_clearance_m=0
+    )
+    revalidation = Future()
+    assert revalidation.set_running_or_notify_cancel()
+
+    def submit(fn, **kwargs):
+        if fn is _revalidate_selected_navigation_path:
+            return revalidation
+        result = Future()
+        result.set_result(fn(**kwargs))
+        return result
+
+    monkeypatch.setattr(coordinator._executor, "submit", submit)
+    goal = Vector3(x=3.75, y=0.25, z=0.25)
+    new_goal = Vector3(x=2.0, y=0.25, z=0.25) if change == "position" else goal
+    new_epoch = "goal-b" if change == "epoch" else "goal-a"
+    try:
+        coordinator.schedule(
+            goal_position_m=goal, navigation_goal_id="goal-a", now_unix_ms=1_100, trigger="initial"
+        )
+        assert coordinator.poll(now_unix_ms=1_101) is None
+        assert coordinator._pending_revalidation is not None
+        assert coordinator.pop_model_call_record().call_id == "call-1"
+        coordinator._active_navigation_goal_id = "goal-a"
+        coordinator._active_path = (Vector3(x=0.25, y=0.25, z=0.25), goal)
+        coordinator._active_path_until_unix_ms = 2_000
+        receipt = coordinator.poll(
+            now_unix_ms=1_102,
+            current_goal_position_m=new_goal,
+            current_navigation_goal_id=new_epoch,
+        )
+        assert receipt.hold_reason == "MODEL_NAVIGATION_GOAL_CHANGED_DURING_CALL"
+        assert receipt.model_action == "select-candidate"
+        assert receipt.model_call_id == "call-1"
+        assert resets == []  # Geometry work never resets a model transport.
+        assert coordinator.request_pending
+        coordinator.schedule(
+            goal_position_m=new_goal,
+            navigation_goal_id=new_epoch,
+            now_unix_ms=1_103,
+            trigger="goal-amended",
+        )
+        assert len(calls) == 1
+        revalidation.set_result(
+            perception_runtime._PathRevalidationResult(
+                path=(Vector3(x=0.25, y=0.25, z=0.25), goal),
+                path_sha256="a" * 64,
+                controller_target_m=goal,
+            )
+        )
+        assert coordinator.poll(now_unix_ms=1_104) is None
+        directive = coordinator.controller_directive(
+            current_position_m=Vector3(x=0.25, y=0.25, z=0.25),
+            fallback_target_m=new_goal,
+            now_unix_ms=1_105,
+            navigation_goal_id=new_epoch,
+        )
+        assert not directive.model_navigation_authorized
+        assert not coordinator.request_pending
+        coordinator.schedule(
+            goal_position_m=new_goal,
+            navigation_goal_id=new_epoch,
+            now_unix_ms=1_106,
+            trigger="goal-amended",
+        )
+        assert len(calls) == 2  # A fresh request can start after the retired work finishes.
+    finally:
+        coordinator.close()
+
+
 def test_continuous_missing_encoders_cannot_request_action():
     fusion = RuntimePerceptionFusion(world=_world(), accepted_sensor_ids={"front-lidar"})
     coordinator = EventDrivenIndoorNavigationCoordinator(
-        fusion=fusion, port=SimpleNamespace(), required_clearance_m=0,
+        fusion=fusion,
+        port=SimpleNamespace(),
+        required_clearance_m=0,
         control_output_mode="normalized-body-velocity",
     )
     try:
-        receipt = coordinator.schedule(goal_position_m=Vector3(x=1, y=0, z=0),
-                                       now_unix_ms=1000, trigger="initial")
+        receipt = coordinator.schedule(
+            goal_position_m=Vector3(x=1, y=0, z=0), now_unix_ms=1000, trigger="initial"
+        )
         assert receipt.hold_reason == "CONTINUOUS_CONTROL_SOURCE_NOT_READY"
         assert not coordinator.request_pending
     finally:
@@ -268,13 +482,21 @@ def test_coordinator_rejects_contradictory_context_before_invocation(mode):
     fusion = RuntimePerceptionFusion(world=_world(), accepted_sensor_ids={"front-lidar"})
     fusion.ingest(_frame(), now_unix_ms=1020)
     coordinator = EventDrivenIndoorNavigationCoordinator(
-        fusion=fusion, port=SimpleNamespace(), required_clearance_m=0., control_output_mode=mode,
+        fusion=fusion,
+        port=SimpleNamespace(),
+        required_clearance_m=0.0,
+        control_output_mode=mode,
     )
-    other = ("legacy-candidate-selection" if mode == "normalized-body-velocity"
-             else "normalized-body-velocity")
+    other = (
+        "legacy-candidate-selection"
+        if mode == "normalized-body-velocity"
+        else "normalized-body-velocity"
+    )
     try:
         receipt = coordinator.schedule(
-            goal_position_m=Vector3(x=3.75, y=.25, z=.25), now_unix_ms=1020, trigger="initial",
+            goal_position_m=Vector3(x=3.75, y=0.25, z=0.25),
+            now_unix_ms=1020,
+            trigger="initial",
             strategic_context={"task": {"local_navigation_output_mode": other}},
             realtime_feature_snapshot=complete_feature_snapshot().model_dump(mode="json"),
         )
@@ -292,24 +514,36 @@ def test_continuous_mode_rejects_candidate_result_without_revalidation(monkeypat
     fusion = RuntimePerceptionFusion(world=_world(), accepted_sensor_ids={"front-lidar"})
     fusion.ingest(_frame(), now_unix_ms=1020)
     coordinator = EventDrivenIndoorNavigationCoordinator(
-        fusion=fusion, port=SimpleNamespace(), required_clearance_m=0.,
+        fusion=fusion,
+        port=SimpleNamespace(),
+        required_clearance_m=0.0,
         control_output_mode="normalized-body-velocity",
     )
     future = Future()
     monkeypatch.setattr(coordinator._executor, "submit", lambda *args, **kwargs: future)
     try:
         coordinator.schedule(
-            goal_position_m=Vector3(x=3.75, y=.25, z=.25), now_unix_ms=1020, trigger="initial",
+            goal_position_m=Vector3(x=3.75, y=0.25, z=0.25),
+            now_unix_ms=1020,
+            trigger="initial",
             realtime_feature_snapshot=complete_feature_snapshot().model_dump(mode="json"),
         )
         record = SimpleNamespace(call_id="mismatched-candidate")
-        future.set_result(perception_runtime._NavigationWorkerResult(
-            snapshot={"snapshot_sha256": "1" * 64},
-            model_result=SimpleNamespace(record=record, artifact=TextNavigationDecision(
-                snapshot_sha256="1" * 64, action="select-candidate",
-                selected_candidate_id="old-path", rationale_summary="Unexpected legacy output.",
-            )), selected_candidate={"candidate_id": "old-path"},
-        ))
+        future.set_result(
+            perception_runtime._NavigationWorkerResult(
+                snapshot={"snapshot_sha256": "1" * 64},
+                model_result=SimpleNamespace(
+                    record=record,
+                    artifact=TextNavigationDecision(
+                        snapshot_sha256="1" * 64,
+                        action="select-candidate",
+                        selected_candidate_id="old-path",
+                        rationale_summary="Unexpected legacy output.",
+                    ),
+                ),
+                selected_candidate={"candidate_id": "old-path"},
+            )
+        )
         receipt = coordinator.poll(now_unix_ms=1030)
         assert receipt.hold_reason == "MODEL_NAVIGATION_OUTPUT_MODE_MISMATCH"
         assert coordinator._pending_revalidation is None
@@ -381,9 +615,7 @@ def test_strategic_navigation_context_is_bounded_and_hash_bound() -> None:
         "observed_payload_mass_kg": 0.1,
         "state": "loaded-stable",
     }
-    assert sha256_json(bounded) == sha256_json(
-        _bounded_strategic_navigation_context(bounded)
-    )
+    assert sha256_json(bounded) == sha256_json(_bounded_strategic_navigation_context(bounded))
     with pytest.raises(ValueError, match="unsupported sections"):
         _bounded_strategic_navigation_context({"instructions": {"move": "forward"}})
 
@@ -431,8 +663,11 @@ def test_event_driven_navigation_includes_strategic_context_in_snapshot() -> Non
         assert receipt.model_call_id == "call-strategic-context"
         assert snapshots[0]["strategic_context"] == {
             "payload": {"state": "loaded-stable"},
-            "task": {"navigation_goal_id": "pickup", "phase": "TRACK",
-                     "local_navigation_output_mode": "legacy-candidate-selection"},
+            "task": {
+                "navigation_goal_id": "pickup",
+                "phase": "TRACK",
+                "local_navigation_output_mode": "legacy-candidate-selection",
+            },
         }
         snapshot_without_hash = dict(snapshots[0])
         expected_hash = snapshot_without_hash.pop("snapshot_sha256")
@@ -490,7 +725,7 @@ def _frame(*, sequence: int = 1, observed_at_unix_ms: int = 1_000) -> OnboardPer
         endpoint_m=Vector3(x=3.75, y=0.25, z=0.25),
         hit=False,
         confidence=0.95,
-        observed_at_monotonic_seconds=observed_at_unix_ms / 1000.,
+        observed_at_monotonic_seconds=observed_at_unix_ms / 1000.0,
     )
     return OnboardPerceptionFrame(
         sensor_id="front-lidar",
@@ -562,13 +797,11 @@ def test_metric_sensor_frame_enables_text_only_navigation_snapshot() -> None:
 
 
 def test_sensor_registry_evidence_crosses_fusion_and_harness_snapshot() -> None:
-    base_monotonic = time.monotonic() - .02
+    base_monotonic = time.monotonic() - 0.02
     frame = _frame().model_copy(
         update={
             "range_rays": [
-                ray.model_copy(
-                    update={"observed_at_monotonic_seconds": base_monotonic}
-                )
+                ray.model_copy(update={"observed_at_monotonic_seconds": base_monotonic})
                 for ray in _frame().range_rays
             ]
         }
@@ -600,9 +833,7 @@ def test_sensor_registry_evidence_crosses_fusion_and_harness_snapshot() -> None:
         now_unix_ms=1_020,
         now_monotonic_seconds=base_monotonic + 0.02,
     )
-    multimodal = fusion.multimodal_sensor_snapshot(
-        now_monotonic_seconds=base_monotonic + 0.03
-    )
+    multimodal = fusion.multimodal_sensor_snapshot(now_monotonic_seconds=base_monotonic + 0.03)
 
     assert health.stream_healthy is True
     assert multimodal is not None
@@ -641,13 +872,9 @@ def test_sensor_registry_evidence_crosses_fusion_and_harness_snapshot() -> None:
         receipt = _wait_for_receipt(coordinator, now_unix_ms=1_040)
         assert receipt.model_call_id == "call-sensor-envelope"
         captured_multimodal = captured[0]["multimodal_sensor_snapshot"]
-        assert captured_multimodal["contract_set_sha256"] == (
-            multimodal.contract_set_sha256
-        )
+        assert captured_multimodal["contract_set_sha256"] == (multimodal.contract_set_sha256)
         assert captured_multimodal["ready_for_motion"] is True
-        assert captured_multimodal["statuses"][0]["payload_sha256"] == (
-            sha256_json(frame)
-        )
+        assert captured_multimodal["statuses"][0]["payload_sha256"] == (sha256_json(frame))
         without_hash = dict(captured[0])
         expected_hash = without_hash.pop("snapshot_sha256")
         assert expected_hash == sha256_json(without_hash)
@@ -795,11 +1022,7 @@ def test_revalidation_replans_stale_geometry_to_model_authorized_endpoint() -> N
         maximum_bound_m=Vector3(x=5.99, y=2.99, z=0.99),
     )
     world.seed_known_static_region(
-        [
-            (world.center_for((x, y, 0)), False)
-            for x in range(6)
-            for y in range(3)
-        ],
+        [(world.center_for((x, y, 0)), False) for x in range(6) for y in range(3)],
         source_sha256="a" * 64,
     )
     current = Vector3(x=0.5, y=0.5, z=0.5)
@@ -919,8 +1142,9 @@ def test_low_confidence_dynamic_track_forces_unhealthy_fusion() -> None:
 
 def test_retained_track_does_not_refresh_original_detection():
     fusion = RuntimePerceptionFusion(world=_world(), accepted_sensor_ids={"front-lidar"})
-    first = _tracked_frame(sequence=1, observed_at_unix_ms=1_000,
-                           obstacle_x=1.0, obstacle_speed_x=0.2)
+    first = _tracked_frame(
+        sequence=1, observed_at_unix_ms=1_000, obstacle_x=1.0, obstacle_speed_x=0.2
+    )
     fusion.ingest(first, now_unix_ms=1_020)
     retained = first.model_copy(deep=True, update={"sequence": 2, "observed_at_unix_ms": 1_100})
     retained.range_rays = _frame(observed_at_unix_ms=1100).range_rays
@@ -937,13 +1161,19 @@ def test_retained_track_does_not_refresh_original_detection():
 
 def test_omitted_dynamic_track_retires_after_prediction_horizon():
     fusion = RuntimePerceptionFusion(world=_world(), accepted_sensor_ids={"front-lidar"})
-    first = _tracked_frame(sequence=1, observed_at_unix_ms=1_000,
-                           obstacle_x=1.0, obstacle_speed_x=0.2)
+    first = _tracked_frame(
+        sequence=1, observed_at_unix_ms=1_000, obstacle_x=1.0, obstacle_speed_x=0.2
+    )
     fusion.ingest(first, now_unix_ms=1_020)
-    empty = first.model_copy(deep=True, update={
-        "sequence": 2, "observed_at_unix_ms": 1_100, "dynamic_obstacles": [],
-        "range_rays": _frame(observed_at_unix_ms=1100).range_rays,
-    })
+    empty = first.model_copy(
+        deep=True,
+        update={
+            "sequence": 2,
+            "observed_at_unix_ms": 1_100,
+            "dynamic_obstacles": [],
+            "range_rays": _frame(observed_at_unix_ms=1100).range_rays,
+        },
+    )
     assert fusion.ingest(empty, now_unix_ms=1_120).stream_healthy
     assert len(fusion.latest_frame.dynamic_obstacles) == 1
     empty.sequence = 3
@@ -951,7 +1181,9 @@ def test_omitted_dynamic_track_retires_after_prediction_horizon():
     empty.range_rays = _frame(observed_at_unix_ms=2100).range_rays
     health = fusion.ingest(empty, now_unix_ms=2_120)
     assert health.stream_healthy
-    assert not any(code.startswith("DYNAMIC_TRACK_OBSERVATION_STALE") for code in health.issue_codes)
+    assert not any(
+        code.startswith("DYNAMIC_TRACK_OBSERVATION_STALE") for code in health.issue_codes
+    )
     assert fusion.latest_frame.dynamic_obstacles == []
     assert fusion.last_dynamic_retirements == [
         {
@@ -973,8 +1205,9 @@ def test_omitted_dynamic_track_retires_after_prediction_horizon():
 
 def test_duplicate_dynamic_id_is_rejected_before_fusion():
     fusion = RuntimePerceptionFusion(world=_world(), accepted_sensor_ids={"front-lidar"})
-    frame = _tracked_frame(sequence=1, observed_at_unix_ms=1_000,
-                           obstacle_x=1.0, obstacle_speed_x=0.2)
+    frame = _tracked_frame(
+        sequence=1, observed_at_unix_ms=1_000, obstacle_x=1.0, obstacle_speed_x=0.2
+    )
     frame.dynamic_obstacles.append(frame.dynamic_obstacles[0].model_copy(deep=True))
     with pytest.raises(ValueError, match="DUPLICATE_ID"):
         fusion.ingest(frame, now_unix_ms=1_020)
@@ -1123,7 +1356,8 @@ def test_event_driven_pilot_control_establishes_short_direct_control_lease(mode)
             with pytest.raises(ValueError, match="CLOCK_INVALID"):
                 coordinator.controller_directive(
                     current_position_m=_frame().localization_position_m,
-                    fallback_target_m=goal, now_unix_ms=clock,
+                    fallback_target_m=goal,
+                    now_unix_ms=clock,
                 )
     finally:
         coordinator.close()
@@ -1322,10 +1556,13 @@ def test_event_driven_navigation_does_not_block_sensor_thread(monkeypatch) -> No
         receipt = _wait_for_receipt(coordinator, now_unix_ms=1_030)
         assert receipt.model_call_id == "call-local-navigation"
         assert receipt.controller_target_m is not None
-        assert math.dist(
-            (0.25, 0.25, 0.25),
-            tuple(receipt.controller_target_m.model_dump().values()),
-        ) <= 0.120001
+        assert (
+            math.dist(
+                (0.25, 0.25, 0.25),
+                tuple(receipt.controller_target_m.model_dump().values()),
+            )
+            <= 0.120001
+        )
     finally:
         release.set()
         coordinator.close()
@@ -1400,10 +1637,13 @@ def test_event_driven_navigation_reuses_callers_atomic_health_sample(monkeypatch
         assert receipt.hold_reason is None
         assert receipt.deterministic_metric_path_revalidated is True
         assert receipt.controller_target_m is not None
-        assert math.dist(
-            tuple(current_frame.localization_position_m.model_dump().values()),
-            tuple(receipt.controller_target_m.model_dump().values()),
-        ) <= coordinator.maximum_controller_step_m + 1e-6
+        assert (
+            math.dist(
+                tuple(current_frame.localization_position_m.model_dump().values()),
+                tuple(receipt.controller_target_m.model_dump().values()),
+            )
+            <= coordinator.maximum_controller_step_m + 1e-6
+        )
     finally:
         coordinator.close()
 
@@ -1598,10 +1838,13 @@ def test_event_driven_navigation_replans_from_latest_position_after_model_latenc
             navigation_goal_id="goal-a",
         )
         assert advanced_target.x > advanced_position.x
-        assert math.dist(
-            tuple(advanced_position.model_dump().values()),
-            tuple(advanced_target.model_dump().values()),
-        ) <= 0.060001
+        assert (
+            math.dist(
+                tuple(advanced_position.model_dump().values()),
+                tuple(advanced_target.model_dump().values()),
+            )
+            <= 0.060001
+        )
         directive = coordinator.controller_directive(
             current_position_m=advanced_position,
             fallback_target_m=Vector3(x=3.75, y=0.25, z=0.25),
@@ -1624,10 +1867,13 @@ def test_event_driven_navigation_replans_from_latest_position_after_model_latenc
             maximum_step_m=0.06,
             navigation_goal_id="goal-a",
         )
-        assert math.dist(
-            tuple(advanced_position.model_dump().values()),
-            tuple(precision_directive.target_m.model_dump().values()),
-        ) <= 0.030001
+        assert (
+            math.dist(
+                tuple(advanced_position.model_dump().values()),
+                tuple(precision_directive.target_m.model_dump().values()),
+            )
+            <= 0.030001
+        )
         with pytest.raises(ValueError, match="no larger"):
             coordinator.controller_directive(
                 current_position_m=advanced_position,
@@ -1737,9 +1983,7 @@ def test_event_driven_navigation_preserves_bounded_failure_timings() -> None:
             trigger="initial",
         )
         receipt = _wait_for_receipt(coordinator, now_unix_ms=1_030)
-        assert receipt.failure_reason_code == (
-            "LOCAL_POLICY_QUALIFIED_LATENCY_EXCEEDED"
-        )
+        assert receipt.failure_reason_code == ("LOCAL_POLICY_QUALIFIED_LATENCY_EXCEEDED")
         assert receipt.failure_diagnostic_metrics == {
             "total-latency-ms": 251.25,
             "qualified-limit-ms": 250.0,
@@ -1813,7 +2057,8 @@ def test_event_driven_navigation_hash_binds_supplementary_visual_frame(tmp_path)
 
 
 def test_event_driven_navigation_accepts_hash_bound_embedded_frame_before_disk_write(
-    tmp_path, monkeypatch,
+    tmp_path,
+    monkeypatch,
 ) -> None:
     fusion = RuntimePerceptionFusion(
         world=_world(),
@@ -1844,6 +2089,7 @@ def test_event_driven_navigation_accepts_hash_bound_embedded_frame_before_disk_w
         port=Port(),
         required_clearance_m=0.0,
     )
+
     def reject_filesystem_resolution(*args, **kwargs):
         raise AssertionError("Embedded visual input must not resolve a mounted path")
 

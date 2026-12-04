@@ -6,8 +6,8 @@ from io import BytesIO
 import numpy as np
 from PIL import Image
 
-from dronedream_agent_core.local_vision_training import LOCAL_VISION_SEMANTIC_CLASSES
 from dronedream_agent_core.plugin_files import read_plugin_file
+from dronedream_agent_core.vision_training import LOCAL_VISION_SEMANTIC_CLASSES
 
 
 # 功能：
@@ -17,12 +17,20 @@ from dronedream_agent_core.plugin_files import read_plugin_file
 # 输出：
 #   original_counts、resized_counts：各类别在原图和模型输入中的像素数。
 def mask_resolution_counts(raw, width, height):
-    if (type(width) is not int or type(height) is not int
-            or not 64 <= width <= 1024 or not 64 <= height <= 1024):
+    if (
+        type(width) is not int
+        or type(height) is not int
+        or not 64 <= width <= 1024
+        or not 64 <= height <= 1024
+    ):
         raise ValueError("VISION_VISIBILITY_DIMENSIONS_INVALID")
     with Image.open(BytesIO(raw), formats=["PNG"]) as mask:
-        if (mask.mode not in ("L", "P") or getattr(mask, "n_frames", 1) != 1
-                or not 1 <= mask.width <= 4096 or not 1 <= mask.height <= 2160):
+        if (
+            mask.mode not in ("L", "P")
+            or getattr(mask, "n_frames", 1) != 1
+            or not 1 <= mask.width <= 4096
+            or not 1 <= mask.height <= 2160
+        ):
             raise ValueError("VISION_VISIBILITY_MASK_INVALID")
         original = np.asarray(mask, dtype=np.uint8)
         if int(original.max()) >= len(LOCAL_VISION_SEMANTIC_CLASSES):
@@ -42,9 +50,14 @@ def mask_resolution_counts(raw, width, height):
 # 输出：
 #   report：各类有效覆盖，不把多张相邻图片当多个独立场景或能力提升证明。
 def inspect_model_resolution(root, samples, width=224, height=128, minimum_pixels=16):
-    if (type(minimum_pixels) is not int or not 1 <= minimum_pixels <= 4096
-            or type(width) is not int or type(height) is not int
-            or not 64 <= width <= 1024 or not 64 <= height <= 1024):
+    if (
+        type(minimum_pixels) is not int
+        or not 1 <= minimum_pixels <= 4096
+        or type(width) is not int
+        or type(height) is not int
+        or not 64 <= width <= 1024
+        or not 64 <= height <= 1024
+    ):
         raise ValueError("VISION_VISIBILITY_POLICY_INVALID")
     totals, visible, disappeared = (np.zeros(8, dtype=np.int64) for _ in range(3))
     groups = [set() for _ in range(8)]
@@ -64,13 +77,19 @@ def inspect_model_resolution(root, samples, width=224, height=128, minimum_pixel
             if count >= minimum_pixels:
                 groups[index].add(sample.scene_group_id or sample.flight_id)
         supervised += 1
-    report = {"input_width": width, "input_height": height,
-              "minimum_visible_pixels": minimum_pixels,
-              "supervised_samples": supervised, "excluded_samples": excluded,
-              "class_pixels": totals.tolist(), "class_visible_images": visible.tolist(),
-              "class_visible_groups": [len(values) for values in groups],
-              "class_visible_group_ids": [sorted(values) for values in groups],
-              "class_disappeared_images": disappeared.tolist(),
-              "class_order": list(LOCAL_VISION_SEMANTIC_CLASSES),
-              "predictions_used": False, "model_capability_proven": False}
+    report = {
+        "input_width": width,
+        "input_height": height,
+        "minimum_visible_pixels": minimum_pixels,
+        "supervised_samples": supervised,
+        "excluded_samples": excluded,
+        "class_pixels": totals.tolist(),
+        "class_visible_images": visible.tolist(),
+        "class_visible_groups": [len(values) for values in groups],
+        "class_visible_group_ids": [sorted(values) for values in groups],
+        "class_disappeared_images": disappeared.tolist(),
+        "class_order": list(LOCAL_VISION_SEMANTIC_CLASSES),
+        "predictions_used": False,
+        "model_capability_proven": False,
+    }
     return report

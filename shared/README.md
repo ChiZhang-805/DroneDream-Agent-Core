@@ -15,7 +15,7 @@ Initialize a new checkout with:
 
 ```powershell
 git submodule update --init --recursive
-python scripts/verify_shared_runtime_base.py
+python scripts/verify_runtime.py
 ```
 
 Updating the pin is a reviewed operation: update the gitlink, recompute the

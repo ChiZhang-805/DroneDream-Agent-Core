@@ -256,7 +256,9 @@ def test_large_map_interpretation_is_batched_and_revalidated_as_one_asset(setup)
     interpreted = service.interpret(**options, remaining_calls=8)
 
     assert len(options["port"].calls) == 7
-    assert [len(call["input_artifact"]["required_source_ids"]) for call in options["port"].calls] == [
+    assert [
+        len(call["input_artifact"]["required_source_ids"]) for call in options["port"].calls
+    ] == [
         8,
         8,
         8,
@@ -265,9 +267,7 @@ def test_large_map_interpretation_is_batched_and_revalidated_as_one_asset(setup)
         8,
         1,
     ]
-    assert {item["source_id"] for item in interpreted["understanding"]["items"]} == set(
-        source_ids
-    )
+    assert {item["source_id"] for item in interpreted["understanding"]["items"]} == set(source_ids)
     assert len(interpreted["model_calls"]) == 7
 
 

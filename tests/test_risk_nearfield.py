@@ -3,25 +3,25 @@
 import numpy as np
 import onnx
 import pytest
-from test_action_conditioned_risk import _samples
+from test_action_risk import _samples
 
-from dronedream_agent_core.local_policy_training import (
+from dronedream_agent_core.feature_encoders import POLICY_REALTIME_FEATURE_COUNT
+from dronedream_agent_core.policy_training import (
     LocalPolicyTrainingConfig,
     _new_model,
     export_local_risk_critic_onnx,
     load_local_risk_critic_onnx,
     train_local_risk_critic,
 )
-from dronedream_agent_core.realtime_feature_encoders import POLICY_REALTIME_FEATURE_COUNT
-from dronedream_agent_core.training.action_risk_training import (
-    train_action_risk_expert,
-    verify_risk_export,
-)
 from dronedream_agent_core.training.risk_nearfield import (
     embed_nearfield_transform,
     nearfield_descriptor,
     project_nearfield_inputs,
     validate_nearfield_graph,
+)
+from dronedream_agent_core.training.risk_training import (
+    train_action_risk_expert,
+    verify_risk_export,
 )
 
 
@@ -31,13 +31,19 @@ from dronedream_agent_core.training.risk_nearfield import (
 #   cap：非法距离；tmp_path：隔离目录。
 # 输出：
 #   None：通过异常与目录不存在断言验证边界。
-@pytest.mark.parametrize('cap', [True, '4', 0, -.1, .2, 20, float('nan'), float('inf')])
+@pytest.mark.parametrize("cap", [True, "4", 0, -0.1, 0.2, 20, float("nan"), float("inf")])
 def test_invalid_cap_before_output(cap, tmp_path):
-    output = tmp_path / 'candidate'
-    with pytest.raises(ValueError, match='NEARFIELD_DISTANCE_INVALID'):
-        train_action_risk_expert([], [], LocalPolicyTrainingConfig(), output,
-                                normalize_inputs=True, physical_context_only=True,
-                                geometry_distance_cap_m=cap)
+    output = tmp_path / "candidate"
+    with pytest.raises(ValueError, match="NEARFIELD_DISTANCE_INVALID"):
+        train_action_risk_expert(
+            [],
+            [],
+            LocalPolicyTrainingConfig(),
+            output,
+            normalize_inputs=True,
+            physical_context_only=True,
+            geometry_distance_cap_m=cap,
+        )
     assert not output.exists()
 
 
@@ -49,19 +55,20 @@ def test_invalid_cap_before_output(cap, tmp_path):
 #   None：源记录被改变或其他列被裁剪时测试失败。
 def test_nearfield_preserves_every_other_column_and_source():
     source = _samples()[0]
-    source.realtime_features = [.9] * POLICY_REALTIME_FEATURE_COUNT
-    source.realtime_features[0] = .03
-    source.realtime_valid_mask[0] = 0.
+    source.realtime_features = [0.9] * POLICY_REALTIME_FEATURE_COUNT
+    source.realtime_features[0] = 0.03
+    source.realtime_valid_mask[0] = 0.0
     frozen = source.model_dump()
-    projected = project_nearfield_inputs([source], 4.)[0]
+    projected = project_nearfield_inputs([source], 4.0)[0]
     assert source.model_dump() == frozen
-    cap = nearfield_descriptor(4.)['normalized_cap']
+    cap = nearfield_descriptor(4.0)["normalized_cap"]
     for index, value in enumerate(projected.realtime_features):
-        expected = (min(source.realtime_features[index], cap)
-                    if index < 130 and index % 5 < 2 else .9)
+        expected = (
+            min(source.realtime_features[index], cap) if index < 130 and index % 5 < 2 else 0.9
+        )
         assert value == expected
     modified = projected.model_dump()
-    modified['realtime_features'] = frozen['realtime_features']
+    modified["realtime_features"] = frozen["realtime_features"]
     assert modified == frozen
 
 
@@ -72,19 +79,21 @@ def test_nearfield_preserves_every_other_column_and_source():
 # 输出：
 #   model、raw、wrapped：参数、原图和带实际近场运算的图。
 def _distance_network(tmp_path):
-    model = _new_model(LocalPolicyTrainingConfig(hidden_feature_count=8),
-                       realtime_feature_count=POLICY_REALTIME_FEATURE_COUNT,
-                       action_conditioned=True)
-    model.input_weight[:] = 0.
-    model.input_bias[:] = 0.
-    model.risk_weight[:] = 0.
-    model.risk_bias[:] = 0.
-    model.input_weight[46, 0] = 2.
-    model.risk_weight[0, 0] = 1.
-    path = tmp_path / 'raw.onnx'
+    model = _new_model(
+        LocalPolicyTrainingConfig(hidden_feature_count=8),
+        realtime_feature_count=POLICY_REALTIME_FEATURE_COUNT,
+        action_conditioned=True,
+    )
+    model.input_weight[:] = 0.0
+    model.input_bias[:] = 0.0
+    model.risk_weight[:] = 0.0
+    model.risk_bias[:] = 0.0
+    model.input_weight[46, 0] = 2.0
+    model.risk_weight[0, 0] = 1.0
+    path = tmp_path / "raw.onnx"
     export_local_risk_critic_onnx(model, path)
     raw = path.read_bytes()
-    wrapped = embed_nearfield_transform(raw, 4.)
+    wrapped = embed_nearfield_transform(raw, 4.0)
     return model, raw, wrapped
 
 
@@ -98,15 +107,15 @@ def test_real_raw_input_parity_detects_missing_transform(tmp_path):
     model, raw, wrapped = _distance_network(tmp_path)
     samples = _samples()
     for row in samples:
-        row.realtime_features[0] = .9
-    assert verify_risk_export(model, wrapped, samples, geometry_distance_cap_m=4.) < 1e-6
-    with pytest.raises(ValueError, match='EQUIVALENCE_FAILED'):
-        verify_risk_export(model, raw, samples, geometry_distance_cap_m=4.)
-    with pytest.raises(ValueError, match='ALREADY_EMBEDDED'):
-        embed_nearfield_transform(wrapped, 4.)
-    target = tmp_path / 'wrapped.onnx'
+        row.realtime_features[0] = 0.9
+    assert verify_risk_export(model, wrapped, samples, geometry_distance_cap_m=4.0) < 1e-6
+    with pytest.raises(ValueError, match="EQUIVALENCE_FAILED"):
+        verify_risk_export(model, raw, samples, geometry_distance_cap_m=4.0)
+    with pytest.raises(ValueError, match="ALREADY_EMBEDDED"):
+        embed_nearfield_transform(wrapped, 4.0)
+    target = tmp_path / "wrapped.onnx"
     target.write_bytes(wrapped)
-    with pytest.raises(ValueError, match='complete ONNX graph'):
+    with pytest.raises(ValueError, match="complete ONNX graph"):
         load_local_risk_critic_onnx(target)
 
 
@@ -119,19 +128,20 @@ def test_real_raw_input_parity_detects_missing_transform(tmp_path):
 def test_far_invariance_and_near_sensitivity(tmp_path):
     import onnxruntime as ort
 
-    from dronedream_agent_core.training.action_risk_training import _predict
+    from dronedream_agent_core.training.risk_training import _predict
 
     model, _, wrapped = _distance_network(tmp_path)
     rows = _samples()[:4]
-    for row, distance in zip(rows, [.8, .5, .01, .1], strict=True):
+    for row, distance in zip(rows, [0.8, 0.5, 0.01, 0.1], strict=True):
         row.realtime_features[0] = distance
     _, feeds = _predict(model, rows)
     options = ort.SessionOptions()
     options.intra_op_num_threads = options.inter_op_num_threads = 1
-    session = ort.InferenceSession(wrapped, sess_options=options,
-                                   providers=['CPUExecutionProvider'])
+    session = ort.InferenceSession(
+        wrapped, sess_options=options, providers=["CPUExecutionProvider"]
+    )
 
-    result = session.run(['risk_score'], feeds)[0].reshape(-1)
+    result = session.run(["risk_score"], feeds)[0].reshape(-1)
     assert result[0] == result[1]
     assert result[2] < result[3] < result[0]
     assert np.isfinite(result).all()
@@ -146,14 +156,14 @@ def test_far_invariance_and_near_sensitivity(tmp_path):
 def test_wrapper_rejects_contract_and_name_collision(tmp_path):
     _, raw, _ = _distance_network(tmp_path)
     graph = onnx.load_model_from_string(raw)
-    graph.graph.node[0].name = 'nearfield_metric_clip'
-    with pytest.raises(ValueError, match='NAME_COLLISION'):
-        embed_nearfield_transform(graph.SerializeToString(), 4.)
+    graph.graph.node[0].name = "nearfield_metric_clip"
+    with pytest.raises(ValueError, match="NAME_COLLISION"):
+        embed_nearfield_transform(graph.SerializeToString(), 4.0)
     graph = onnx.load_model_from_string(raw)
-    item = next(item for item in graph.graph.input if item.name == 'realtime_features')
+    item = next(item for item in graph.graph.input if item.name == "realtime_features")
     item.type.tensor_type.shape.dim[1].dim_value = 445
-    with pytest.raises(ValueError, match='REALTIME_WIDTH_INVALID'):
-        embed_nearfield_transform(graph.SerializeToString(), 4.)
+    with pytest.raises(ValueError, match="REALTIME_WIDTH_INVALID"):
+        embed_nearfield_transform(graph.SerializeToString(), 4.0)
 
 
 # 功能：
@@ -164,29 +174,29 @@ def test_wrapper_rejects_contract_and_name_collision(tmp_path):
 #   None：图、回执与传感器三者必须完全一致。
 def test_admission_binds_actual_graph_and_sensor(tmp_path):
     _, raw, wrapped = _distance_network(tmp_path)
-    descriptor = nearfield_descriptor(4.)
-    sensor = descriptor['sensor_contract_sha256']
+    descriptor = nearfield_descriptor(4.0)
+    sensor = descriptor["sensor_contract_sha256"]
     validate_nearfield_graph(wrapped, descriptor, sensor)
     validate_nearfield_graph(raw, None, sensor)
-    with pytest.raises(ValueError, match='CONTRACT_MISMATCH'):
-        validate_nearfield_graph(wrapped, descriptor, '0' * 64)
-    with pytest.raises(ValueError, match='UNRECORDED'):
+    with pytest.raises(ValueError, match="CONTRACT_MISMATCH"):
+        validate_nearfield_graph(wrapped, descriptor, "0" * 64)
+    with pytest.raises(ValueError, match="UNRECORDED"):
         validate_nearfield_graph(wrapped, None, sensor)
-    with pytest.raises(ValueError, match='CONTRACT_MISMATCH'):
+    with pytest.raises(ValueError, match="CONTRACT_MISMATCH"):
         validate_nearfield_graph(raw, descriptor, sensor)
     graph = onnx.load_model_from_string(wrapped)
     for node in graph.graph.node[1:]:
         for index, value in enumerate(node.input):
-            if value == 'nearfield_geometry':
-                node.input[index] = 'realtime_features'
-    with pytest.raises(ValueError, match='GRAPH_MISMATCH'):
+            if value == "nearfield_geometry":
+                node.input[index] = "realtime_features"
+    with pytest.raises(ValueError, match="GRAPH_MISMATCH"):
         validate_nearfield_graph(graph.SerializeToString(), descriptor, sensor)
     graph = onnx.load_model_from_string(wrapped)
-    weights = next(w for w in graph.graph.initializer if w.name == 'nearfield_distance_caps')
+    weights = next(w for w in graph.graph.initializer if w.name == "nearfield_distance_caps")
     caps = onnx.numpy_helper.to_array(weights).copy()
-    caps[0] = .9
+    caps[0] = 0.9
     weights.CopyFrom(onnx.numpy_helper.from_array(caps, weights.name))
-    with pytest.raises(ValueError, match='CAPS_INVALID'):
+    with pytest.raises(ValueError, match="CAPS_INVALID"):
         validate_nearfield_graph(graph.SerializeToString(), descriptor, sensor)
 
 
@@ -196,14 +206,15 @@ def test_admission_binds_actual_graph_and_sensor(tmp_path):
 #   cost：待检查权重；tmp_path：隔离输出目录。
 # 输出：
 #   None：底层训练器和生产入口均拒绝且没有产物。
-@pytest.mark.parametrize('cost', [True, '1.3', .9, 4.01, float('nan'), float('inf')])
+@pytest.mark.parametrize("cost", [True, "1.3", 0.9, 4.01, float("nan"), float("inf")])
 def test_unsafe_cost_invalid_before_training(cost, tmp_path):
-    with pytest.raises(ValueError, match='unsafe sample cost'):
+    with pytest.raises(ValueError, match="unsafe sample cost"):
         train_local_risk_critic(_samples(), LocalPolicyTrainingConfig(), unsafe_sample_cost=cost)
-    with pytest.raises(ValueError, match='UNSAFE_SAMPLE_COST_INVALID'):
-        train_action_risk_expert([], [], LocalPolicyTrainingConfig(), tmp_path/'output',
-                                unsafe_sample_cost=cost)
-    assert not (tmp_path/'output').exists()
+    with pytest.raises(ValueError, match="UNSAFE_SAMPLE_COST_INVALID"):
+        train_action_risk_expert(
+            [], [], LocalPolicyTrainingConfig(), tmp_path / "output", unsafe_sample_cost=cost
+        )
+    assert not (tmp_path / "output").exists()
 
 
 # 功能：
@@ -217,9 +228,9 @@ def test_unsafe_cost_is_optimization_only():
     frozen = [row.model_dump() for row in rows]
     config = LocalPolicyTrainingConfig(hidden_feature_count=8, epoch_count=8, batch_size=16)
     first, baseline = train_local_risk_critic(rows, config)
-    explicit, _ = train_local_risk_critic(rows, config, unsafe_sample_cost=1.)
+    explicit, _ = train_local_risk_critic(rows, config, unsafe_sample_cost=1.0)
     weighted, metrics = train_local_risk_critic(rows, config, unsafe_sample_cost=1.3)
-    for name in ('input_weight', 'input_bias', 'risk_weight', 'risk_bias'):
+    for name in ("input_weight", "input_bias", "risk_weight", "risk_bias"):
         np.testing.assert_array_equal(getattr(first, name), getattr(explicit, name))
     assert not np.array_equal(first.input_weight, weighted.input_weight)
     assert [row.model_dump() for row in rows] == frozen

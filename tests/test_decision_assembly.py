@@ -2,11 +2,11 @@
 
 import json
 
-from test_decision_input_evidence import input_fixture
-from test_decision_label_evidence import native_fixture, reference
+from test_input_evidence import input_fixture
+from test_label_evidence import native_fixture, reference
 
-from dronedream_agent_core.decision_state_adapter import decision_digest
-from scripts.assemble_decision_corpus import assemble
+from dronedream_agent_core.decision_state import decision_digest
+from scripts.assemble_decisions import assemble
 
 
 # 功能：构建格式正确的合成来源，仅测证据链；输入：临时目录；输出：清单路径及内容。
@@ -19,7 +19,7 @@ def collection(root):
     raw["goal_position_m"] = outcome["goal_world_enu_m"]
     raw.pop("snapshot_sha256")
     raw["snapshot_sha256"] = decision_digest(raw)
-    from dronedream_agent_core.decision_collection_teacher import CollectionTeacher
+    from dronedream_agent_core.collection_teacher import CollectionTeacher
 
     teacher = CollectionTeacher(
         map_sha256=raw["known_static_map"]["source_sha256"],

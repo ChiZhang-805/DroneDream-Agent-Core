@@ -23,15 +23,21 @@ from pydantic import Field
 from dronedream_plugin_sdk.protocol import copy_json, decode_json, encode_json
 
 from ..contracts import StrictModel
+from ..expert_routing import NavigationExpertRole
 from ..hashing import sha256_json
-from ..local_expert_harness import NavigationExpertRole
 from ..plugin_files import check_plain_plugin_path, read_plugin_file
 from .flight_environment import PilotAction
 
 MAX_PACKET_BYTES = 2 * 1024 * 1024
 PROTOCOL = "dronedream-simulation-policy-exchange"
-DEFER_REASONS = frozenset({"insufficient-input-budget", "proposal-budget-exhausted",
-                          "stream-native-state-not-new", "stream-input-expired-at-adoption"})
+DEFER_REASONS = frozenset(
+    {
+        "insufficient-input-budget",
+        "proposal-budget-exhausted",
+        "stream-native-state-not-new",
+        "stream-input-expired-at-adoption",
+    }
+)
 
 
 class TrainingProposalDeferred(TimeoutError):
@@ -164,14 +170,20 @@ def read_descriptor(path: Path) -> dict:
         value = decode_json(raw, limit=2048)
     except (ValueError, UnicodeError, RecursionError) as error:
         raise ValueError("TRAINING_POLICY_DESCRIPTOR_INVALID") from error
-    if (not isinstance(value, dict)
-            or set(value) != {"protocol", "host", "port", "secret", "run_id"}
-            or value["protocol"] != PROTOCOL or value["host"] != "127.0.0.1"
-            or type(value["port"]) is not int or not 1024 <= value["port"] <= 65535
-            or not isinstance(value["run_id"], str) or len(value["run_id"]) != 32
-            or any(c not in "0123456789abcdef" for c in value["run_id"])
-            or not isinstance(value["secret"], str) or len(value["secret"]) != 64
-            or any(c not in "0123456789abcdef" for c in value["secret"])):
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"protocol", "host", "port", "secret", "run_id"}
+        or value["protocol"] != PROTOCOL
+        or value["host"] != "127.0.0.1"
+        or type(value["port"]) is not int
+        or not 1024 <= value["port"] <= 65535
+        or not isinstance(value["run_id"], str)
+        or len(value["run_id"]) != 32
+        or any(c not in "0123456789abcdef" for c in value["run_id"])
+        or not isinstance(value["secret"], str)
+        or len(value["secret"]) != 64
+        or any(c not in "0123456789abcdef" for c in value["secret"])
+    ):
         raise ValueError("TRAINING_POLICY_DESCRIPTOR_INVALID")
     try:
         bytes.fromhex(value["secret"])
@@ -228,22 +240,27 @@ class TrainingPolicyClient:
         deadline = _clock_seconds(time.monotonic()) + remaining
         secret = bytes.fromhex(self.binding["secret"])
         envelope = {"run_id": self.binding["run_id"], "request": request}
-        with socket.create_connection(("127.0.0.1", self.binding["port"]),
-                                      timeout=remaining) as stream:
+        with socket.create_connection(
+            ("127.0.0.1", self.binding["port"]), timeout=remaining
+        ) as stream:
             stream.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             _send(stream, envelope, secret, deadline=deadline)
             response = _receive(stream, secret, deadline=deadline)
         if response.get("status") == "deferred":
-            if (set(response) != {"status", "request_sha256", "reason"}
-                    or response["request_sha256"] != sha256_json(request)
-                    or response["reason"] not in DEFER_REASONS):
+            if (
+                set(response) != {"status", "request_sha256", "reason"}
+                or response["request_sha256"] != sha256_json(request)
+                or response["reason"] not in DEFER_REASONS
+            ):
                 raise ValueError("TRAINING_POLICY_DEFERRED_RESPONSE_INVALID")
             raise TrainingProposalDeferred(response["reason"])
         proposal = TrainingProposal.model_validate(response)
         if proposal.request_sha256 != sha256_json(request):
             raise ValueError("TRAINING_POLICY_RESPONSE_OBSERVATION_MISMATCH")
-        if (_clock_seconds(time.monotonic()) >= deadline
-                or int(_clock_seconds(time.time()) * 1000) >= deadline_ms):
+        if (
+            _clock_seconds(time.monotonic()) >= deadline
+            or int(_clock_seconds(time.time()) * 1000) >= deadline_ms
+        ):
             raise TimeoutError("TRAINING_POLICY_EXCHANGE_EXPIRED")
         return proposal
 
@@ -264,16 +281,20 @@ class TrainingPolicyExchange:
         self._descriptor_identity = None
         self._stream: socket.socket | None = None
         self._request: _PendingIdentity | None = None
-        self._deadline = 0.
+        self._deadline = 0.0
         self._closed = False
         self._seen: set[str] = set()
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             self._listener.bind(("127.0.0.1", 0))
             self._listener.listen(1)
-            self._value = {"protocol": PROTOCOL, "host": "127.0.0.1",
-                           "port": self._listener.getsockname()[1],
-                           "secret": secrets.token_hex(32), "run_id": secrets.token_hex(16)}
+            self._value = {
+                "protocol": PROTOCOL,
+                "host": "127.0.0.1",
+                "port": self._listener.getsockname()[1],
+                "secret": secrets.token_hex(32),
+                "run_id": secrets.token_hex(16),
+            }
             self._secret = bytes.fromhex(self._value["secret"])
             self._descriptor_content = encode_json(self._value, limit=2048).encode("utf-8")
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -312,10 +333,13 @@ class TrainingPolicyExchange:
             if peer[0] != "127.0.0.1":
                 raise ValueError("TRAINING_POLICY_REMOTE_PEER_FORBIDDEN")
             stream.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            envelope = _receive(stream, self._secret,
-                                deadline=_clock_seconds(time.monotonic()) + .25)
-            if (set(envelope) != {"run_id", "request"}
-                    or envelope["run_id"] != self._value["run_id"]):
+            envelope = _receive(
+                stream, self._secret, deadline=_clock_seconds(time.monotonic()) + 0.25
+            )
+            if (
+                set(envelope) != {"run_id", "request"}
+                or envelope["run_id"] != self._value["run_id"]
+            ):
                 raise ValueError("TRAINING_POLICY_RUN_MISMATCH")
             request = envelope["request"]
             if not isinstance(request, dict) or type(request.get("valid_until_unix_ms")) is not int:
@@ -328,9 +352,11 @@ class TrainingPolicyExchange:
             identity = _PendingIdentity(digest, request["valid_until_unix_ms"])
             # Serialization and hashing consume the same lease as transport.
             # Reject before storing pending state or exposing expired data.
-            if (_clock_seconds(time.monotonic()) >= deadline
-                    or int(_clock_seconds(time.time()) * 1000) >= request["valid_until_unix_ms"]
-                    or digest in self._seen):
+            if (
+                _clock_seconds(time.monotonic()) >= deadline
+                or int(_clock_seconds(time.time()) * 1000) >= request["valid_until_unix_ms"]
+                or digest in self._seen
+            ):
                 raise ValueError("TRAINING_POLICY_REQUEST_EXPIRED_OR_REPLAYED")
             if len(self._seen) >= 100_000:
                 raise ValueError("TRAINING_POLICY_EPISODE_CAPACITY_EXCEEDED")
@@ -383,8 +409,11 @@ class TrainingPolicyExchange:
             if not os.path.samestat(self._descriptor_identity, self.path.stat()):
                 return
             content = read_plugin_file(self.path, limit=2048)
-            matches = (self._descriptor_content.startswith(content) if incomplete
-                       else content == self._descriptor_content)
+            matches = (
+                self._descriptor_content.startswith(content)
+                if incomplete
+                else content == self._descriptor_content
+            )
             if matches and os.path.samestat(self._descriptor_identity, self.path.stat()):
                 self.path.unlink()
         except (OSError, ValueError):
@@ -424,9 +453,16 @@ class TrainingPolicyExchange:
             try:
                 if reason is not None and self._request is not None:
                     with suppress(OSError, TimeoutError):
-                        _send(self._stream, {"status": "deferred",
-                            "request_sha256": self._request.request_sha256, "reason": reason},
-                            self._secret, deadline=self._deadline)
+                        _send(
+                            self._stream,
+                            {
+                                "status": "deferred",
+                                "request_sha256": self._request.request_sha256,
+                                "reason": reason,
+                            },
+                            self._secret,
+                            deadline=self._deadline,
+                        )
                         # 超期仍关闭，不续租，也不伪造已送达的拒绝回执。
             finally:
                 self._stream.close()

@@ -20,7 +20,7 @@ from dronedream_agent_core.model_harness.model_port import ProviderSettings, Str
 from dronedream_agent_core.model_harness.progress import report_progress
 from dronedream_agent_core.plugin_files import check_plain_plugin_path, read_plugin_file
 
-from .asset_runtime_resolver import resolve_versioned_map, resolve_versioned_vehicle
+from .asset_resolver import resolve_versioned_map, resolve_versioned_vehicle
 from .custom_models import ModelConnection
 from .interpretation_reuse import (
     bundled_interpretation,
@@ -124,11 +124,15 @@ def _map_interpretation_facts(graph: MapAsset) -> dict:
     groups: dict[str, list[str]] = {}
     for node_id in sorted(named):
         groups.setdefault(component(node_id), []).append(node_id)
-    special = [node for node in graph.nodes
-               if node.node_id not in named and node.semantic not in {"corridor", "outdoor"}]
+    special = [
+        node
+        for node in graph.nodes
+        if node.node_id not in named and node.semantic not in {"corridor", "outdoor"}
+    ]
     included = named | {node.node_id for node in special[:96]}
-    direct_edges = [edge for edge in graph.edges
-                    if edge.from_node in included and edge.to_node in included]
+    direct_edges = [
+        edge for edge in graph.edges if edge.from_node in included and edge.to_node in included
+    ]
     return {
         "schema_version": graph.schema_version,
         "asset_id": graph.asset_id,
@@ -141,9 +145,9 @@ def _map_interpretation_facts(graph: MapAsset) -> dict:
             "source_graph_sha256": sha256_json(graph),
             "complete_node_count": len(graph.nodes),
             "complete_edge_count": len(graph.edges),
-            "node_semantic_counts": dict(sorted(
-                Counter(node.semantic for node in graph.nodes).items()
-            )),
+            "node_semantic_counts": dict(
+                sorted(Counter(node.semantic for node in graph.nodes).items())
+            ),
             "weak_component_count": len({component(node_id) for node_id in parents}),
             "named_place_weak_components": sorted(groups.values()),
             "named_place_degrees": [
@@ -190,7 +194,8 @@ def interpretation_source(
         facts["map_spatial_facts"] = {
             "semantic_sha256": hashlib.sha256(semantic_raw).hexdigest(),
             "geometry": _semantic_summary(
-                selection.semantic, hashlib.sha256(semantic_raw).hexdigest()),
+                selection.semantic, hashlib.sha256(semantic_raw).hexdigest()
+            ),
             "entities": entities,
             "stair": semantic.get("stair"),
             "preferred_airspace_authority": "geometry-derived preference; not flight permission",
@@ -298,7 +303,15 @@ class AssetInterpretationService:
         key = sha256_json(binding)
         lineage = interpretation_lineage(source)
         label = "地图" if source["kind"] == "map" else "无人机"
-        report_progress("assets", f"正在核对{label}的内容版本、解析规则和缓存记录。", f"Checking {source['kind']} content version, interpretation rules and cached knowledge.")
+        report_progress(
+            "assets",
+            f"正在核对{label}的内容版本、解析规则和缓存记录。",
+            (
+                'Checking '
+                f"{source['kind']}"
+                ' content version, interpretation rules and cached knowledge.'
+            ),
+        )
         if source["kind"] == "map":
             facts = source["facts"]
             names = list(facts.get("named_entities", {}))[:8]
@@ -309,8 +322,15 @@ class AssetInterpretationService:
                 "assets",
                 f"当前地图提供 {node_count} 个节点、{edge_count} 条连接，"
                 f"地点标签包括：{'、'.join(names)}。这些是地图事实，不代表路线已经通过安全检查。",
-                f"Map contains {node_count} nodes and {edge_count} connections. "
-                f"Documented labels: {', '.join(names)}. These facts do not establish route safety.",
+                (
+                    'Map contains '
+                    f'{node_count}'
+                    ' nodes and '
+                    f'{edge_count}'
+                    ' connections. Documented labels: '
+                    f"{', '.join(names)}"
+                    '. These facts do not establish route safety.'
+                ),
             )
         if not self._lock.acquire(blocking=False):
             raise ValueError("ASSET_INTERPRETATION_BUSY")
@@ -331,16 +351,37 @@ class AssetInterpretationService:
                     ):
                         raise ValueError("ASSET_INTERPRETATION_CACHE_INVALID")
                     if cached.get("origin") == "bundled":
-                        current_bundle = bundled_interpretation(source, locale, binding["prompt_sha256"])
+                        current_bundle = bundled_interpretation(
+                            source, locale, binding["prompt_sha256"]
+                        )
                         # 同一地图的发布解释也可能被纠错，更新软件后不能一直沿用旧解释副本。
-                        if current_bundle is None or current_bundle["output_sha256"] != cached["output_sha256"]:
+                        if (
+                            current_bundle is None
+                            or current_bundle["output_sha256"] != cached["output_sha256"]
+                        ):
                             raise ValueError("ASSET_INTERPRETATION_BUNDLE_REVISED")
                 except (KeyError, TypeError, ValueError):
                     # 损坏的缓存不能进入规划；按缓存缺失走同一个有界解析流程。
                     # 只有新的模型输出校验成功才替换它，不循环重试或放宽校验。
                     pass
                 else:
-                    report_progress("assets", f"已复用{label}解析，覆盖 {len(checked.items)} 个条目；无需再次调用模型解析。", f"Reused {source['kind']} interpretation covering {len(checked.items)} items without a new model call.")
+                    report_progress(
+                        "assets",
+                        (
+                            '已复用'
+                            f'{label}'
+                            '解析，覆盖 '
+                            f'{len(checked.items)}'
+                            ' 个条目；无需再次调用模型解析。'
+                        ),
+                        (
+                            'Reused '
+                            f"{source['kind']}"
+                            ' interpretation covering '
+                            f'{len(checked.items)}'
+                            ' items without a new model call.'
+                        ),
+                    )
                     return {
                         "cache_key": key,
                         "cached": True,
@@ -353,29 +394,77 @@ class AssetInterpretationService:
                 bundled = bundled_interpretation(source, locale, binding["prompt_sha256"])
                 if bundled is not None:
                     try:
-                        checked = validate_understanding(AssetUnderstanding.model_validate(bundled["understanding"]), source)
+                        checked = validate_understanding(
+                            AssetUnderstanding.model_validate(bundled["understanding"]), source
+                        )
                     except ValueError:
                         bundled = None
                     else:
-                        record = {"binding": binding, "understanding": checked.model_dump(mode="json"), "output_sha256": sha256_json(checked.model_dump(mode="json")), "lineage": lineage, "model_call": bundled.get("model_call"), "origin": "bundled"}
+                        record = {
+                            "binding": binding,
+                            "understanding": checked.model_dump(mode="json"),
+                            "output_sha256": sha256_json(checked.model_dump(mode="json")),
+                            "lineage": lineage,
+                            "model_call": bundled.get("model_call"),
+                            "origin": "bundled",
+                        }
                         with sqlite3.connect(self.path) as db:
-                            if row or db.execute("SELECT count(*) FROM interpretations").fetchone()[0] < 1024:
-                                db.execute("INSERT OR REPLACE INTO interpretations VALUES (?, ?)", (key, json.dumps(record, ensure_ascii=False, allow_nan=False)))
-                        report_progress("assets", f"已加载软件预先解析的{label}知识，{len(checked.items)} 个条目与当前资产版本一致。", f"Loaded bundled {source['kind']} knowledge; {len(checked.items)} items match this exact asset version.")
-                        return {"cache_key": key, "cached": True, "source": source, "understanding": checked.model_dump(mode="json"), "model_calls": [], "reuse_mode": "bundled"}
+                            if (
+                                row
+                                or db.execute("SELECT count(*) FROM interpretations").fetchone()[0]
+                                < 1024
+                            ):
+                                db.execute(
+                                    "INSERT OR REPLACE INTO interpretations VALUES (?, ?)",
+                                    (key, json.dumps(record, ensure_ascii=False, allow_nan=False)),
+                                )
+                        report_progress(
+                            "assets",
+                            (
+                                '已加载软件预先解析的'
+                                f'{label}'
+                                '知识，'
+                                f'{len(checked.items)}'
+                                ' 个条目与当前资产版本一致。'
+                            ),
+                            (
+                                'Loaded bundled '
+                                f"{source['kind']}"
+                                ' knowledge; '
+                                f'{len(checked.items)}'
+                                ' items match this exact asset version.'
+                            ),
+                        )
+                        return {
+                            "cache_key": key,
+                            "cached": True,
+                            "source": source,
+                            "understanding": checked.model_dump(mode="json"),
+                            "model_calls": [],
+                            "reuse_mode": "bundled",
+                        }
             retained = set()
             previous = None
             if not force and source["kind"] == "map":
                 with sqlite3.connect(self.path) as db:
-                    candidates = db.execute("SELECT record_json FROM interpretations ORDER BY rowid DESC LIMIT 1024").fetchall()
+                    candidates = db.execute(
+                        "SELECT record_json FROM interpretations ORDER BY rowid DESC LIMIT 1024"
+                    ).fetchall()
                 for (raw,) in candidates:
                     try:
                         candidate = json.loads(raw)
                         old_binding = candidate["binding"]
-                        if candidate.get("origin") == "bundled" and old_binding.get("source_sha256") == binding["source_sha256"]:
+                        if (
+                            candidate.get("origin") == "bundled"
+                            and old_binding.get("source_sha256") == binding["source_sha256"]
+                        ):
                             # 相同源的内置副本若未通过前面的精确检查，不能借增量分支复活。
                             continue
-                        if any(old_binding.get(field) != value for field, value in binding.items() if field != "source_sha256"):
+                        if any(
+                            old_binding.get(field) != value
+                            for field, value in binding.items()
+                            if field != "source_sha256"
+                        ):
                             continue
                         old = AssetUnderstanding.model_validate(candidate["understanding"])
                         if candidate["output_sha256"] != sha256_json(old.model_dump(mode="json")):
@@ -383,7 +472,9 @@ class AssetInterpretationService:
                         unchanged = retained_interpretation_ids(candidate, lineage)
                         # 只有可验证的完整旧条目集合才有资格作为增量基线。
                         ids = [item.source_id for item in old.items]
-                        if len(ids) != len(set(ids)) or set(ids) != set(candidate["lineage"]["items"]):
+                        if len(ids) != len(set(ids)) or set(ids) != set(
+                            candidate["lineage"]["items"]
+                        ):
                             continue
                         if len(unchanged) > len(retained):
                             retained, previous = unchanged, candidate
@@ -393,32 +484,101 @@ class AssetInterpretationService:
             model_source = source
             if previous and retained and affected:
                 facts = source["facts"]
-                edges = [edge for edge in facts.get("edges", []) if edge.get("from_node") in affected or edge.get("to_node") in affected]
-                needed_nodes = affected | {edge[key] for edge in edges for key in ("from_node", "to_node")}
+                edges = [
+                    edge
+                    for edge in facts.get("edges", [])
+                    if edge.get("from_node") in affected or edge.get("to_node") in affected
+                ]
+                needed_nodes = affected | {
+                    edge[key] for edge in edges for key in ("from_node", "to_node")
+                }
                 model_source = {
                     **source,
                     "required_source_ids": sorted(affected),
                     "facts": {
-                        **{field: value for field, value in facts.items() if field not in {"nodes", "edges"}},
-                        "nodes": [node for node in facts.get("nodes", []) if node["node_id"] in needed_nodes],
+                        **{
+                            field: value
+                            for field, value in facts.items()
+                            if field not in {"nodes", "edges"}
+                        },
+                        "nodes": [
+                            node
+                            for node in facts.get("nodes", [])
+                            if node["node_id"] in needed_nodes
+                        ],
                         "edges": edges,
                     },
                     "incremental_context": {
                         "previous_summary": previous["understanding"]["summary"],
                         "previous_limitations": previous["understanding"]["limitations"],
                         "retained_source_ids": sorted(retained),
-                        "retained_items": [item for item in previous["understanding"]["items"] if item["source_id"] in retained],
+                        "retained_items": [
+                            item
+                            for item in previous["understanding"]["items"]
+                            if item["source_id"] in retained
+                        ],
                         "unchanged_global_facts_sha256": lineage["global"],
-                        "instruction": "Update the overall summary and limitations, explain only required_source_ids. Unchanged item explanations are retained by the host.",
+                        "instruction": (
+                            'Update the overall summary and limitations, explain only '
+                            'required_source_ids. Unchanged item explanations are retained '
+                            'by the host.'
+                        ),
                     },
                 }
-                report_progress("interpretation", f"地图变化影响 {len(affected)} 个条目；保留 {len(retained)} 个未受影响条目，只提交受影响部分重新解析。", f"Map changes affect {len(affected)} items; retaining {len(retained)} unaffected items and interpreting the changed dependencies.")
+                report_progress(
+                    "interpretation",
+                    (
+                        '地图变化影响 '
+                        f'{len(affected)}'
+                        ' 个条目；保留 '
+                        f'{len(retained)}'
+                        ' 个未受影响条目，只提交受影响部分重新解析。'
+                    ),
+                    (
+                        'Map changes affect '
+                        f'{len(affected)}'
+                        ' items; retaining '
+                        f'{len(retained)}'
+                        ' unaffected items and interpreting the changed dependencies.'
+                    ),
+                )
             elif previous and retained and not affected:
-                checked = validate_understanding(AssetUnderstanding.model_validate(previous["understanding"]), source)
-                report_progress("assets", "资产版本有变化，但解析依赖完全一致；复用已有地图知识。", "Asset version changed, but interpretation dependencies are unchanged; reusing map knowledge.")
-                return {"cache_key": key, "cached": True, "source": source, "understanding": checked.model_dump(mode="json"), "model_calls": [], "reuse_mode": "unchanged_dependencies"}
+                checked = validate_understanding(
+                    AssetUnderstanding.model_validate(previous["understanding"]), source
+                )
+                report_progress(
+                    "assets",
+                    "资产版本有变化，但解析依赖完全一致；复用已有地图知识。",
+                    (
+                        'Asset version changed, but interpretation dependencies are '
+                        'unchanged; reusing map knowledge.'
+                    ),
+                )
+                return {
+                    "cache_key": key,
+                    "cached": True,
+                    "source": source,
+                    "understanding": checked.model_dump(mode="json"),
+                    "model_calls": [],
+                    "reuse_mode": "unchanged_dependencies",
+                }
             else:
-                report_progress("interpretation", f"{label}没有适用的完整解析，正在读取 {len(source['required_source_ids'])} 个源条目；成功后保存以供后续任务复用。", f"No reusable {source['kind']} interpretation: processing {len(source['required_source_ids'])} source items and saving successful knowledge for later tasks.")
+                report_progress(
+                    "interpretation",
+                    (
+                        f'{label}'
+                        '没有适用的完整解析，正在读取 '
+                        f"{len(source['required_source_ids'])}"
+                        ' 个源条目；成功后保存以供后续任务复用。'
+                    ),
+                    (
+                        'No reusable '
+                        f"{source['kind']}"
+                        ' interpretation: processing '
+                        f"{len(source['required_source_ids'])}"
+                        ' source items and saving successful knowledge for later tasks.'
+                    ),
+                )
             if remaining_calls == 0:
                 raise ValueError("ASSET_INTERPRETATION_PLANNING_BUDGET_EXHAUSTED")
             with sqlite3.connect(self.path) as db:
@@ -528,7 +688,18 @@ class AssetInterpretationService:
             )
             checked = validate_understanding(checked, model_source)
             if previous and retained:
-                checked = AssetUnderstanding(summary=checked.summary, limitations=checked.limitations, items=[*checked.items, *(InterpretedItem.model_validate(item) for item in previous["understanding"]["items"] if item["source_id"] in retained)])
+                checked = AssetUnderstanding(
+                    summary=checked.summary,
+                    limitations=checked.limitations,
+                    items=[
+                        *checked.items,
+                        *(
+                            InterpretedItem.model_validate(item)
+                            for item in previous["understanding"]["items"]
+                            if item["source_id"] in retained
+                        ),
+                    ],
+                )
             checked = validate_understanding(checked, source)
             output = checked.model_dump(mode="json")
             record = {
@@ -607,7 +778,9 @@ def interpret_mission_assets(
             "content_sha256": source["content_sha256"],
             "cache_key": interpreted["cache_key"],
             "cached": interpreted["cached"],
-            "reuse_mode": interpreted.get("reuse_mode", "exact" if interpreted["cached"] else "full"),
+            "reuse_mode": interpreted.get(
+                "reuse_mode", "exact" if interpreted["cached"] else "full"
+            ),
             "authority": "advisory-only",
             "understanding": interpreted["understanding"],
         }

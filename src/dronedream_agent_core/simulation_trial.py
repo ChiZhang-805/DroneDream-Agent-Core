@@ -9,8 +9,8 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from .contracts import StrictModel
-from .local_policy_packages import LoadedLocalPolicyPackage, LocalPolicySelection
 from .plugin_files import read_plugin_file
+from .policy_packages import LoadedLocalPolicyPackage, LocalPolicySelection
 
 TRIAL_EXPERT_ROLES = {
     "local-navigation-policy",
@@ -78,7 +78,7 @@ def read_simulation_trial(path: Path) -> SimulationTrialPermit:
 # 输出：
 #   selection：仅用于候选仿真的模型选择记录。
 def select_simulation_trial(permit, packages, *, map_sha256, vehicle_sha256, sensor_sha256):
-    from .control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+    from .feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
 
     permit = SimulationTrialPermit.model_validate(permit.model_dump())
     if not permit.issued_at_unix_ms <= int(time.time() * 1000) < permit.expires_at_unix_ms:
@@ -134,9 +134,9 @@ def validate_trial_configuration(
     incompatible=False,
 ):
     from .hashing import sha256_json
-    from .local_policy_packages import load_local_policy_package
     from .plugin_files import hash_plugin_file
-    from .runtime_sensor_contracts import oakd_lite_depth_sensor_contract
+    from .policy_packages import load_local_policy_package
+    from .sensor_contracts import oakd_lite_depth_sensor_contract
 
     if qualifications or admissions or fallback is not None or incompatible or vehicle is None:
         raise ValueError("SIMULATION_TRIAL_MODE_CONFLICT")

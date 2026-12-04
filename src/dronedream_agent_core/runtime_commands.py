@@ -14,7 +14,7 @@ from .contracts import (
     RuntimeUserMessage,
 )
 from .hashing import sha256_json
-from .runtime_payload_binding import resolve_runtime_payload
+from .payload_binding import resolve_runtime_payload
 
 
 class RuntimeCommandError(RuntimeError):

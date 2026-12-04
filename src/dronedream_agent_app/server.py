@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from dronedream_agent_core.asset_packages import AssetPackageError
 from dronedream_agent_core.asset_policy import asset_qualification_policy
-from dronedream_agent_core.mission_map_refinement import MapObservationPending
+from dronedream_agent_core.mission_refinement import MapObservationPending
 from dronedream_agent_core.model_harness.design import (
     HarnessEditOperation,
     HarnessTopologyCandidate,
@@ -51,20 +51,15 @@ from dronedream_agent_core.plugin_contracts import (
 
 from . import __version__
 from .airspace_service import AirspaceRequest, AirspaceService
-from .asset_import_service import AssetImportService
-from .asset_issue_catalog import asset_job_issue_report
-from .asset_pair_catalog import asset_pair_catalog
-from .asset_qualification_service import (
-    AssetQualificationService,
-    AssetQualificationServiceError,
-)
-from .asset_remote_sources import RemoteAssetSourceService
+from .asset_import import AssetImportService
+from .asset_issues import asset_job_issue_report
+from .asset_pairs import asset_pair_catalog
 from .connector_credentials import ConnectorCredentialService
 from .custom_models import CredentialVault, CustomModelService, ModelConnection
 from .error_reporting import error_handler
-from .harness_design_service import HarnessDesignService, HarnessDesignServiceError
+from .harness_design import HarnessDesignService, HarnessDesignServiceError
 from .identity import SupabaseJwtVerifier, VerifiedIdentity
-from .map_resource_catalog import map_resource_catalog
+from .map_catalog import map_resource_catalog
 from .mission_service import MissionService, _validate_gateway
 from .models import (
     AccountMemoryCandidateDecisionRequest,
@@ -96,10 +91,15 @@ from .models import (
 from .plugin_manager import PluginManager, PluginManagerError
 from .plugin_marketplace import PluginMarketplaceError, PluginMarketplaceService
 from .preparation_progress import PreparationProgress
+from .qualification import (
+    AssetQualificationService,
+    AssetQualificationServiceError,
+)
+from .remote_sources import RemoteAssetSourceService
 from .runtime_manager import RuntimeBridgeError, RuntimeManager
 from .storage import AppStore, AssetImportError
 from .storage_maintenance import StorageMaintenanceService
-from .vehicle_resource_catalog import vehicle_resource_catalog
+from .vehicle_catalog import vehicle_resource_catalog
 
 
 async def _stage_upload(

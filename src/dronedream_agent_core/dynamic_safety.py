@@ -244,7 +244,8 @@ def _dynamic_interval_clearance(start, end, *, start_time, end_time, velocity, r
 #   request：机体状态、目标或模型控制提议与上限。
 #   vertical_biases：候选竖直方向偏置比例。
 #   include_level_flight：竖直保护器启用时加入保持高度的候选，不增加无授权目标。
-#   preferred_speed_mps：本周期期望收敛到的速度；request.max_speed_mps 仍表示必须容纳当前惯性的物理硬上限。
+#   preferred_speed_mps：本周期期望收敛到的速度；
+#   request.max_speed_mps 仍表示必须容纳当前惯性的物理硬上限。
 # 输出：
 #   velocities：去重后处于速度包络内的候选速度。
 def _candidate_velocities(
@@ -286,17 +287,30 @@ def _candidate_velocities(
     # 环绕方向的采样不是原意图的减速版本：例如纯爬升会被额外加入水平速度。
     # 保留完整三维方向的分级减速，使窄通道内可以只放慢，而不被迫横移或制动。
     # 与探索候选一样，先施加加速度／加加速度约束，之后仍经过全部几何与时效检查。
-    nominal = _limit_magnitude(requested_velocity, preferred_speed_mps) if requested_velocity is not None else tuple(
-        component * desired_speed / target_distance for component in to_target)
+    nominal = (
+        _limit_magnitude(requested_velocity, preferred_speed_mps)
+        if requested_velocity is not None
+        else tuple(component * desired_speed / target_distance for component in to_target)
+    )
     for ratio in (1.0, 0.7, 0.4):
-        candidates.append(_reachable_velocity(request, tuple(component * ratio for component in nominal)))
+        candidates.append(
+            _reachable_velocity(request, tuple(component * ratio for component in nominal))
+        )
     for speed_ratio in (1.0, 0.7, 0.4):
         horizontal_speed = desired_speed * speed_ratio
         for angle_degrees in (0, -30, 30, -60, 60, -90, 90, 180):
             angle = heading + math.radians(angle_degrees)
             if include_level_flight:
-                candidates.append(_reachable_velocity(request, (
-                    horizontal_speed * math.cos(angle), horizontal_speed * math.sin(angle), 0.)))
+                candidates.append(
+                    _reachable_velocity(
+                        request,
+                        (
+                            horizontal_speed * math.cos(angle),
+                            horizontal_speed * math.sin(angle),
+                            0.0,
+                        ),
+                    )
+                )
             for vertical_bias in vertical_biases:
                 requested = _limit_magnitude(
                     (
@@ -511,11 +525,16 @@ def _predict(
         tuple(origin[axis] + velocity[axis] * elapsed for axis in range(3)) for elapsed in times
     ]
     clearances = minimum_vehicle_clearances(
-        points, static_primitives,
-        radius_m=request.vehicle_radius_m, half_height_m=request.vehicle_height_m / 2,
+        points,
+        static_primitives,
+        radius_m=request.vehicle_radius_m,
+        half_height_m=request.vehicle_height_m / 2,
     )
     samples = [
-        (clearance, f"static:{static_primitives[index].get('name', 'unknown')}" if index >= 0 else None)
+        (
+            clearance,
+            f"static:{static_primitives[index].get('name', 'unknown')}" if index >= 0 else None,
+        )
         for clearance, index in clearances
     ]
     prediction = _prediction_from_samples(request, velocity, points, times, samples)
@@ -631,7 +650,7 @@ def predictive_braking_decision(
 #   static_primitives：当前完整静态基元集合。
 #   motion_check：可选的整段运动覆盖、竖直过渡及负载资格检查，不修改候选动作。
 #   candidate_check：可选的速度、净空和偏航时效否决；只筛除动作，不能扩大运动权限。
-#   preferred_speed_mps：期望的任务速度，用于在物理硬包络内平滑减速，不能超过 request.max_speed_mps。
+# preferred_speed_mps：期望的任务速度，用于在物理硬包络内平滑减速，不能超过 request.max_speed_mps。
 # 输出：
 #   decision：动作、速度、来源归因及可追踪的预测证据。
 def predictive_safety_decision(
@@ -732,10 +751,7 @@ def predictive_safety_decision(
             )
             for index, point in enumerate(path)
         ]
-        if any(
-            threat is not None and not threat.startswith("static:")
-            for _, threat in samples
-        ):
+        if any(threat is not None and not threat.startswith("static:") for _, threat in samples):
             return None
         point_clearances = [origin_clearance, *(clearance for clearance, _ in samples)]
         # Numerical broad-phase bounds may vary by a few millimetres between
@@ -743,9 +759,7 @@ def predictive_safety_decision(
         # into the primitive or finish before the qualified margin is restored.
         monotonic = all(
             right >= left - 0.005
-            for left, right in zip(
-                point_clearances[:-1], point_clearances[1:], strict=True
-            )
+            for left, right in zip(point_clearances[:-1], point_clearances[1:], strict=True)
         )
         exit_clearance = point_clearances[-1]
         if not monotonic:
@@ -794,9 +808,14 @@ def predictive_safety_decision(
         nominal_velocity,
         static_primitives,
     )
-    nominal_motion_issues = (motion_check(request, nominal_velocity, [position, *nominal_path])
-                             if motion_check is not None else [])
-    nominal_budget_current = current_candidate(nominal_velocity, nominal_clearance, request.requested_yaw_rate_dps)
+    nominal_motion_issues = (
+        motion_check(request, nominal_velocity, [position, *nominal_path])
+        if motion_check is not None
+        else []
+    )
+    nominal_budget_current = current_candidate(
+        nominal_velocity, nominal_clearance, request.requested_yaw_rate_dps
+    )
     nominal_recovery = (
         static_clearance_recovery(nominal_path, static_primitives)
         if nominal_clearance < request.required_clearance_m
@@ -872,20 +891,34 @@ def predictive_safety_decision(
     # 绑定未经避让的原动作所遇到的约束，不是改道后的最近物体。
     # 感知过期、动力学约束或纯静态避让均不能单独制造动态恢复监督标签。
     avoidance_obstacle_id = (
-        nominal_threat if nominal_clearance < request.required_clearance_m + 0.08
+        nominal_threat
+        if nominal_clearance < request.required_clearance_m + 0.08
         and any(obstacle.obstacle_id == nominal_threat for obstacle in request.dynamic_obstacles)
         else None
     )
-    if (avoidance_obstacle_id is None and not nominal_budget_current
-            and any(obstacle.obstacle_id == nominal_threat for obstacle in request.dynamic_obstacles)):
+    if (
+        avoidance_obstacle_id is None
+        and not nominal_budget_current
+        and any(obstacle.obstacle_id == nominal_threat for obstacle in request.dynamic_obstacles)
+    ):
         # 物体可能先耗尽时效余量、后触及几何硬下限。只为解释原因作一次剔除此物体的对照预测：
         # 速度、时钟、不确定度和回调不变；对照结果绝不参与候选评分、路径选择或执行。
         # 如果删除物体后依然过期（例如来源截止已到），不能把普通超时标成动态避让。
-        attribution_request = request.model_copy(update={"dynamic_obstacles": [
-            obstacle for obstacle in request.dynamic_obstacles if obstacle.obstacle_id != nominal_threat]})
-        _, unconstrained_clearance, _, _ = _predict(attribution_request, nominal_velocity, static_primitives)
-        if (unconstrained_clearance > nominal_clearance
-                and current_candidate(nominal_velocity, unconstrained_clearance, request.requested_yaw_rate_dps)):
+        attribution_request = request.model_copy(
+            update={
+                "dynamic_obstacles": [
+                    obstacle
+                    for obstacle in request.dynamic_obstacles
+                    if obstacle.obstacle_id != nominal_threat
+                ]
+            }
+        )
+        _, unconstrained_clearance, _, _ = _predict(
+            attribution_request, nominal_velocity, static_primitives
+        )
+        if unconstrained_clearance > nominal_clearance and current_candidate(
+            nominal_velocity, unconstrained_clearance, request.requested_yaw_rate_dps
+        ):
             avoidance_obstacle_id = nominal_threat
     evaluations: list[
         tuple[float, Point, list[Point], float, float, str | None, str | None, float | None]
@@ -907,7 +940,11 @@ def predictive_safety_decision(
         predictions = _predict_candidates(request, candidate_set, search_primitives)
         for velocity, prediction in zip(candidate_set, predictions, strict=True):
             path, clearance, minimum_time, threat = prediction
-            candidate_yaw = request.requested_yaw_rate_dps if math.dist(velocity, nominal_velocity) <= 1e-9 else 0.
+            candidate_yaw = (
+                request.requested_yaw_rate_dps
+                if math.dist(velocity, nominal_velocity) <= 1e-9
+                else 0.0
+            )
             recovery = None
             if clearance < request.required_clearance_m:
                 # A vehicle can begin a controller cycle inside the preferred
@@ -960,9 +997,7 @@ def predictive_safety_decision(
             ):
                 continue
             budget_clearance = recovery[1] if recovery is not None else clearance
-            candidate_budget_current = current_candidate(
-                velocity, budget_clearance, candidate_yaw
-            )
+            candidate_budget_current = current_candidate(velocity, budget_clearance, candidate_yaw)
             # A shallow static penetration is already an abnormal state in
             # which zero velocity preserves or worsens contact.  The recovery
             # proof above is intentionally much narrower than ordinary route
@@ -1017,8 +1052,11 @@ def predictive_safety_decision(
             request,
             static_primitives,
             candidate_count=len(candidates),
-            issue_codes=[*nominal_motion_issues[:28],
-                         "NO_SAFE_LOCAL_VELOCITY", "HOLD_AND_REQUEST_REPLAN"],
+            issue_codes=[
+                *nominal_motion_issues[:28],
+                "NO_SAFE_LOCAL_VELOCITY",
+                "HOLD_AND_REQUEST_REPLAN",
+            ],
             avoidance_obstacle_id=avoidance_obstacle_id,
         )
         return decision
@@ -1032,9 +1070,7 @@ def predictive_safety_decision(
         threat,
         recovery_kind,
         recovery_exit_clearance,
-    ) = max(
-        evaluations, key=lambda item: item[0]
-    )
+    ) = max(evaluations, key=lambda item: item[0])
     # Re-evaluate the selected path with the full semantic geometry.  The
     # broad phase above is conservative, so this should not change safety, but
     # it keeps the reported minimum clearance and threat tied to all source
@@ -1044,31 +1080,33 @@ def predictive_safety_decision(
         velocity,
         static_primitives,
     )
-    final_motion_issues = (motion_check(request, velocity, [position, *path])
-                           if motion_check is not None else [])
-    final_yaw = request.requested_yaw_rate_dps if math.dist(velocity, nominal_velocity) <= 1e-9 else 0.
+    final_motion_issues = (
+        motion_check(request, velocity, [position, *path]) if motion_check is not None else []
+    )
+    final_yaw = (
+        request.requested_yaw_rate_dps if math.dist(velocity, nominal_velocity) <= 1e-9 else 0.0
+    )
     full_recovery = (
         static_clearance_recovery(path, static_primitives)
         if clearance < request.required_clearance_m
         else None
     )
     final_budget_clearance = full_recovery[1] if full_recovery is not None else clearance
-    final_budget_current = current_candidate(
-        velocity, final_budget_clearance, final_yaw
-    )
+    final_budget_current = current_candidate(velocity, final_budget_clearance, final_yaw)
     bounded_static_egress = bool(
         full_recovery is not None and full_recovery[0] in {"penetration", "margin"}
     )
-    if (
-        bounded_static_egress
-        and set(final_motion_issues) == {"SWEPT_SPACE_UNOBSERVED_OR_BLOCKED"}
-    ):
+    if bounded_static_egress and set(final_motion_issues) == {"SWEPT_SPACE_UNOBSERVED_OR_BLOCKED"}:
         final_motion_issues = []
     if not final_budget_current and not bounded_static_egress:
         final_motion_issues = [*final_motion_issues, "CANDIDATE_TIME_BUDGET_EXHAUSTED"]
     if final_motion_issues:
-        return _braking_hold(request, static_primitives, candidate_count=len(candidates),
-                             issue_codes=final_motion_issues[:32])
+        return _braking_hold(
+            request,
+            static_primitives,
+            candidate_count=len(candidates),
+            issue_codes=final_motion_issues[:32],
+        )
     if clearance < request.required_clearance_m:
         recovery_kind = full_recovery[0] if full_recovery is not None else None
         recovery_exit_clearance = full_recovery[1] if full_recovery is not None else None
@@ -1084,8 +1122,9 @@ def predictive_safety_decision(
         return decision
     speed = _magnitude(velocity)
     nominal_velocity_preserved = math.dist(velocity, nominal_velocity) <= 1e-9
-    nominal_path_hazard = (nominal_clearance < request.required_clearance_m
-                           or bool(nominal_motion_issues))
+    nominal_path_hazard = nominal_clearance < request.required_clearance_m or bool(
+        nominal_motion_issues
+    )
     forward = sum(velocity[index] * target_unit[index] for index in range(3))
     cosine = forward / max(speed, 1e-9)
     near_required_margin = clearance < request.required_clearance_m + 0.08
@@ -1148,8 +1187,11 @@ def predictive_safety_decision(
                 else "STATIC_CLEARANCE_RECOVERY"
             ]
             if recovery_kind is not None
-            else ([*nominal_motion_issues[:28], f"LOCAL_SAFETY_{action.upper()}"]
-                  if nominal_motion_issues or action != "continue" else [])
+            else (
+                [*nominal_motion_issues[:28], f"LOCAL_SAFETY_{action.upper()}"]
+                if nominal_motion_issues or action != "continue"
+                else []
+            )
         ),
     )
     return decision

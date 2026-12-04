@@ -5,9 +5,9 @@ import os
 from io import BytesIO
 
 import pytest
-from test_asset_import_boundaries import _installed_asset
+from test_asset_import import _installed_asset
 
-import dronedream_agent_core.asset_package_storage as storage
+import dronedream_agent_core.asset_storage as storage
 from dronedream_agent_core.asset_packages import AssetFile, inspect_ddpkg
 
 

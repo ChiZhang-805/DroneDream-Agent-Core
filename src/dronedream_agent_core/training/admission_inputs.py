@@ -7,10 +7,10 @@ from pathlib import Path, PurePosixPath
 
 from dronedream_plugin_sdk.protocol import decode_json
 
-from ..control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
-from ..local_policy_packages import load_local_policy_package
-from ..local_policy_training import LocalPolicyObservation
+from ..feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
 from ..plugin_files import check_plain_plugin_path, hash_plugin_file, read_plugin_file
+from ..policy_packages import load_local_policy_package
+from ..policy_training import LocalPolicyObservation
 from .evidence_publication import publish_evidence_bytes
 from .mission_groups import MissionGroupEvidence, MissionGroupManifest
 
@@ -60,10 +60,9 @@ def freeze_admission_inputs(arguments: argparse.Namespace, root: Path) -> argpar
 
     package = load_local_policy_package(arguments.package)
     causal = package.manifest.navigation_architecture == "causal-gru-control"
-    heading_path = getattr(arguments, 'heading_observations', None)
-    if package.manifest.requires_heading_evidence() != (
-            heading_path is not None):
-        raise ValueError('HEADING_ADMISSION_EXPLICIT_SOURCE_REQUIRED')
+    heading_path = getattr(arguments, "heading_observations", None)
+    if package.manifest.requires_heading_evidence() != (heading_path is not None):
+        raise ValueError("HEADING_ADMISSION_EXPLICIT_SOURCE_REQUIRED")
     history_paths = [
         getattr(arguments, name, None) for name in ("validation_observations", "stream_groups")
     ]
@@ -118,7 +117,7 @@ def freeze_admission_inputs(arguments: argparse.Namespace, root: Path) -> argpar
             validate_expert_training_receipt(
                 artifact.role, artifact.sha256, evidence, package.manifest
             )
-            if artifact.role == 'risk-critic':
+            if artifact.role == "risk-critic":
                 frozen.risk_training_evidence = evidence_path
             if artifact.role != "perception-encoder":
                 trained, held_out = expert_spatial_groups(artifact.role, evidence)
@@ -161,20 +160,24 @@ def freeze_admission_inputs(arguments: argparse.Namespace, root: Path) -> argpar
             else MAX_ADMISSION_RECEIPT_BYTES
         )
         setattr(frozen, name, [freeze_file(path, limit) for path in values])
-    risk_roots = getattr(arguments, 'risk_validation_data', [])
+    risk_roots = getattr(arguments, "risk_validation_data", [])
     if type(risk_roots) is not list or len(risk_roots) > 16:
-        raise ValueError('ADMISSION_RISK_SOURCE_COUNT_INVALID')
+        raise ValueError("ADMISSION_RISK_SOURCE_COUNT_INVALID")
     frozen.risk_validation_data = []
     if risk_roots:
-        from .action_risk_artifacts import FILES
+        from .risk_artifacts import FILES
+
         for index, source_root in enumerate(risk_roots):
             check_plain_plugin_path(source_root)
-            destination_root = root / f'action-risk-{index:02d}'
+            destination_root = root / f"action-risk-{index:02d}"
             destination_root.mkdir()
-            for name in ('dataset-receipt.jsonl', *FILES.values()):
+            for name in ("dataset-receipt.jsonl", *FILES.values()):
                 destination = destination_root / name
-                hash_plugin_file(source_root / name, limit=min(remaining, MAX_ADMISSION_DATA_BYTES),
-                                 destination=destination)
+                hash_plugin_file(
+                    source_root / name,
+                    limit=min(remaining, MAX_ADMISSION_DATA_BYTES),
+                    destination=destination,
+                )
                 remaining -= destination.stat().st_size
             frozen.risk_validation_data.append(destination_root)
     return frozen

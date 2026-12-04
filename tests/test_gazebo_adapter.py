@@ -868,7 +868,7 @@ def test_model_participation_gap_includes_active_flight_boundaries() -> None:
 
 
 def _load_px4_executor_module():
-    script = Path(__file__).parents[1] / "runtime" / "px4_offboard_track_executor.py"
+    script = Path(__file__).parents[1] / "runtime" / "offboard.py"
     spec = importlib.util.spec_from_file_location("dronedream_test_px4_executor", script)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -1491,7 +1491,7 @@ def test_payload_preflight_detach_requires_positive_state_readback(
 # 功能：随航载荷必须由两个推进中的原生关节快照证明已经挂载。
 # 输入：连续 Gazebo 物理时步；输出：绑定状态服务的已挂载回执。
 def test_payload_preflight_attachment_requires_advancing_joint_state(monkeypatch) -> None:
-    from dronedream_agent_core import payload_state_query
+    from dronedream_agent_core import payload_query
 
     iterations = iter((41, 42))
 
@@ -1503,7 +1503,7 @@ def test_payload_preflight_attachment_requires_advancing_joint_state(monkeypatch
             "observed_at_unix_ms": 1_000,
         }
 
-    monkeypatch.setattr(payload_state_query, "query_attachment_state", query)
+    monkeypatch.setattr(payload_query, "query_attachment_state", query)
     evidence = _confirm_payload_attached_before_flight(
         "gz",
         state_service="/world/test/model/payload/attachment_state",
@@ -1874,7 +1874,7 @@ def test_failed_gazebo_evidence_preserves_typed_live_safety_event() -> None:
                     "observation_age_ms": 1275,
                     "deadline_ms": 1000,
                     "severity": 3,
-                    "source": "dronedream_agent_ros.safety_event_guard",
+                    "source": "dronedream_agent_ros.safety_guard",
                 },
             },
             "artifacts": {
@@ -1946,7 +1946,7 @@ def test_stop_at_waypoints_exposes_exact_pre_hold_arrival_indices() -> None:
 
 
 def test_model_navigation_goal_remains_stable_between_route_waypoint_arrivals() -> None:
-    script = Path(__file__).parents[1] / "scripts" / "px4_checkpoint_executor.py"
+    script = Path(__file__).parents[1] / "scripts" / "checkpoints.py"
     spec = importlib.util.spec_from_file_location(
         "dronedream_test_checkpoint_executor_navigation_goal", script
     )

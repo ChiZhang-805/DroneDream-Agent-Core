@@ -6,8 +6,8 @@ import pytest
 import torch
 from torchvision.models.segmentation import lraspp_mobilenet_v3_large
 
-from dronedream_agent_core.local_vision_training import LOCAL_VISION_SEMANTIC_CLASSES
 from dronedream_agent_core.training import vision_initialization as initialization
+from dronedream_agent_core.vision_training import LOCAL_VISION_SEMANTIC_CLASSES
 
 
 # 功能：
@@ -25,18 +25,25 @@ def test_full_segmentation_transfer_preserves_generic_layers_and_person(tmp_path
     torch.save(source.state_dict(), path)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     model, record = initialization.initialize_vision_base(
-        LOCAL_VISION_SEMANTIC_CLASSES, pretrained=True, source="coco-voc-segmentation",
-        weights_path=path, weights_sha256=digest)
+        LOCAL_VISION_SEMANTIC_CLASSES,
+        pretrained=True,
+        source="coco-voc-segmentation",
+        weights_path=path,
+        weights_sha256=digest,
+    )
     assert record["copied_semantic_classes"] == ["person"]
     assert record["file_sha256"] == digest
     for name, value in source.classifier.cbr.state_dict().items():
         assert torch.equal(value, model.classifier.cbr.state_dict()[name])
-    assert torch.equal(source.classifier.low_classifier.weight[15],
-                       model.classifier.low_classifier.weight[5])
-    assert torch.equal(source.classifier.high_classifier.bias[15],
-                       model.classifier.high_classifier.bias[5])
-    assert not torch.equal(source.classifier.low_classifier.weight[0],
-                           model.classifier.low_classifier.weight[0])
+    assert torch.equal(
+        source.classifier.low_classifier.weight[15], model.classifier.low_classifier.weight[5]
+    )
+    assert torch.equal(
+        source.classifier.high_classifier.bias[15], model.classifier.high_classifier.bias[5]
+    )
+    assert not torch.equal(
+        source.classifier.low_classifier.weight[0], model.classifier.low_classifier.weight[0]
+    )
     assert model.classifier.low_classifier.out_channels == 8
 
 

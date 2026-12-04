@@ -5,15 +5,15 @@ import math
 
 import numpy as np
 
-from ..control_feature_contract import (
+from ..feature_contract import (
     FLIGHT_STATE_FEATURE_COUNT,
     GEOMETRY_FEATURE_COUNT,
     SENSOR_FEATURE_COUNT,
 )
+from ..feature_encoders import POLICY_REALTIME_FEATURE_COUNT
 from ..hashing import sha256_json
-from ..local_policy_training import LocalPolicyTrainingSample
-from ..realtime_feature_encoders import POLICY_REALTIME_FEATURE_COUNT
-from ..runtime_sensor_contracts import oakd_lite_depth_sensor_contract
+from ..policy_training import LocalPolicyTrainingSample
+from ..sensor_contracts import oakd_lite_depth_sensor_contract
 
 TRANSFORM_KEY = "dronedream.risk_input_transform"
 

@@ -30,7 +30,7 @@ from dronedream_agent_app.plugin_manager import PluginManager
 from dronedream_agent_app.storage import AppStore
 from dronedream_plugin_sdk.protocol import decode_json, encode_json
 
-from .asset_package_storage import publish_asset_file
+from .asset_storage import publish_asset_file
 from .plugin_contracts import PluginManifest
 from .plugin_files import check_plain_plugin_path, read_plugin_file
 from .plugin_panels import validate_panel_document

@@ -7,7 +7,9 @@ files and required notices when bundled. A package name alone is not a complete
 license inventory: the release inventory must cover the exact resolved versions,
 transitive dependencies, and native libraries in the final binary.
 
-School Map and My Drone have a separate [first-party MIT asset grant](docs/default-assets-license.md).
+School Map and My Drone have a separate [first-party MIT asset grant](docs/asset-license.md).
+School Map's Helsinki CC BY 4.0 and OpenStreetMap ODbL 1.0 sources retain their
+own licenses and attribution requirements; the grant covers first-party contributions.
 My Drone references the upstream PX4 `x500_depth` model without relicensing it.
 
 ## Python and native dependencies
@@ -27,7 +29,7 @@ Gazebo, ROS, and supporting Runtime components, not all possible user imports.
 
 ## Model weights and data
 
-`local_vision_training.py` can explicitly request torchvision's
+`vision_training.py` can explicitly request torchvision's
 `MobileNet_V3_Large_Weights.IMAGENET1K_V2`. The code's license does not by itself
 grant rights to that dataset or every derivative checkpoint. Pretrained download
 remains opt-in; no third-party pretrained weights are included in the source-only

@@ -2,10 +2,10 @@
 
 import copy
 
-from test_decision_label_evidence import native_fixture
+from test_label_evidence import native_fixture
 
 from dronedream_agent_core.contracts import RuntimeLocalSafetyCommand
-from dronedream_agent_core.decision_state_adapter import decision_digest
+from dronedream_agent_core.decision_state import decision_digest
 
 
 # 功能：构造语义终点不同于局部控制点的合成测试证据，避免云端测试依赖仿真启动器。

@@ -5,9 +5,9 @@ from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
-from test_orchestrator_call_boundaries import _call, _harness, _Port
+from test_energy_gates import _vehicle
+from test_orchestrator_call import _call, _harness, _Port
 from test_orchestrator_validation import _contract, _map, _model_result, _task_graph
-from test_planning_energy_gates import _vehicle
 
 from dronedream_agent_core import orchestrator as module
 from dronedream_agent_core.contracts import (

@@ -34,9 +34,13 @@ _baseline_retention_active = False
 @contextmanager
 def sensor_worker_gc_budget():
     previous = gc.get_threshold()
-    eligible = (sys.implementation.name == "cpython" and sys.version_info[:2] in ((3, 11), (3, 12))
-                and threading.current_thread() is threading.main_thread() and gc.isenabled()
-                and 0 < previous[0] < 4096)
+    eligible = (
+        sys.implementation.name == "cpython"
+        and sys.version_info[:2] in ((3, 11), (3, 12))
+        and threading.current_thread() is threading.main_thread()
+        and gc.isenabled()
+        and 0 < previous[0] < 4096
+    )
     if not eligible:
         yield previous
         return
@@ -57,9 +61,11 @@ def sensor_worker_gc_budget():
 # 输出：
 #   valid：精确数值类型且可安全参与有限浮点计算时为 True。
 def _finite_number(value: object) -> bool:
-    valid = (type(value) in (int, float)
-             and not (type(value) is int and value.bit_length() > 64)
-             and math.isfinite(value))
+    valid = (
+        type(value) in (int, float)
+        and not (type(value) is int and value.bit_length() > 64)
+        and math.isfinite(value)
+    )
     return valid
 
 
@@ -96,7 +102,7 @@ def retained_interpreter_baseline():
 # 输出：
 #   interval：设置后的解释器切换间隔秒数。
 def configure_sensor_thread_handoff() -> float:
-    interval = min(sys.getswitchinterval(), .001)
+    interval = min(sys.getswitchinterval(), 0.001)
     sys.setswitchinterval(interval)
     return interval
 
@@ -112,9 +118,10 @@ def configure_sensor_thread_handoff() -> float:
 def local_input_cadence_enabled(provider, output_mode, *, simulation_teacher_control: bool) -> bool:
     if type(simulation_teacher_control) is not bool:
         raise ValueError("SENSOR_CADENCE_TEACHER_FLAG_INVALID")
-    enabled = (output_mode == "normalized-body-velocity" and (
+    enabled = output_mode == "normalized-body-velocity" and (
         provider in ("local-policy", "simulation-training")
-        or (provider is None and simulation_teacher_control)))
+        or (provider is None and simulation_teacher_control)
+    )
     return enabled
 
 
@@ -125,13 +132,20 @@ def local_input_cadence_enabled(provider, output_mode, *, simulation_teacher_con
 #   continuous_local_control：是否采用连续本地控制。
 # 输出：
 #   rate：允许的输入处理上限频率，不代表实际帧率或模型请求频率。
-def sensor_input_maximum_rate_hz(*, maintenance_rate_hz: float,
-                                 continuous_local_control: bool) -> float:
-    if (not _finite_number(maintenance_rate_hz)
-            or maintenance_rate_hz <= 0 or type(continuous_local_control) is not bool):
+def sensor_input_maximum_rate_hz(
+    *, maintenance_rate_hz: float, continuous_local_control: bool
+) -> float:
+    if (
+        not _finite_number(maintenance_rate_hz)
+        or maintenance_rate_hz <= 0
+        or type(continuous_local_control) is not bool
+    ):
         raise ValueError("SENSOR_ARRIVAL_RATE_INVALID")
-    rate = (max(maintenance_rate_hz, 2 / LOCAL_CONTROL_PERIOD_SECONDS)
-            if continuous_local_control else maintenance_rate_hz)
+    rate = (
+        max(maintenance_rate_hz, 2 / LOCAL_CONTROL_PERIOD_SECONDS)
+        if continuous_local_control
+        else maintenance_rate_hz
+    )
     if not math.isfinite(1.0 / rate):
         raise ValueError("SENSOR_ARRIVAL_RATE_INVALID")
     return rate
@@ -146,27 +160,38 @@ def sensor_input_maximum_rate_hz(*, maintenance_rate_hz: float,
 #   state_buffer：可选原生状态缓冲，仅用已收到的真实新编码复验调度；不修改请求期限。
 # 输出：
 #   ready：剩余请求和观测预算均足够时为 True。
-def pending_dispatch_budget_ready(coordinator, features, *, now_unix_ms: int, state_buffer=None) -> bool:
+def pending_dispatch_budget_ready(
+    coordinator, features, *, now_unix_ms: int, state_buffer=None
+) -> bool:
     if type(now_unix_ms) is not int or not 0 <= now_unix_ms < 2**63:
         raise ValueError("CONTROL_DEADLINE_CLOCK_INVALID")
     if coordinator is None or features is None:
         return False
-    if coordinator.continuous_request_remaining_ms(now_unix_ms=now_unix_ms) < LOCAL_DISPATCH_RESERVE_MS:
+    if (
+        coordinator.continuous_request_remaining_ms(now_unix_ms=now_unix_ms)
+        < LOCAL_DISPATCH_RESERVE_MS
+    ):
         return False
-    ready = (features.control_deadline_unix_ms(now_unix_ms=now_unix_ms) - now_unix_ms
-             >= LOCAL_DISPATCH_RESERVE_MS)
+    ready = (
+        features.control_deadline_unix_ms(now_unix_ms=now_unix_ms) - now_unix_ms
+        >= LOCAL_DISPATCH_RESERVE_MS
+    )
     if ready or state_buffer is None:
         return ready
     if state_buffer is not None:
-        from .realtime_feature_encoders import refresh_flight_state_features
+        from .feature_encoders import refresh_flight_state_features
+
         try:
             native = state_buffer.latest(now_unix_ms=now_unix_ms)
             features = refresh_flight_state_features(
-                features, native.encoding, captured_at_unix_ms=now_unix_ms)
+                features, native.encoding, captured_at_unix_ms=now_unix_ms
+            )
         except ValueError:
             return False
-    ready = (features.control_deadline_unix_ms(now_unix_ms=now_unix_ms) - now_unix_ms
-             >= LOCAL_DISPATCH_RESERVE_MS)
+    ready = (
+        features.control_deadline_unix_ms(now_unix_ms=now_unix_ms) - now_unix_ms
+        >= LOCAL_DISPATCH_RESERVE_MS
+    )
     return ready
 
 
@@ -178,20 +203,30 @@ def pending_dispatch_budget_ready(coordinator, features, *, now_unix_ms: int, st
 #   handoff_state：协调器一次采样的等待/就绪二元组；now_unix_ms：当前毫秒钟。
 # 输出：
 #   ready：可以等待或进入完整交接复验的调度提示，健康及逐帧额度仍须由调度器检查。
-def model_handoff_budget_ready(coordinator, features, *, handoff_state, now_unix_ms: int, state_buffer=None) -> bool:
+def model_handoff_budget_ready(
+    coordinator, features, *, handoff_state, now_unix_ms: int, state_buffer=None
+) -> bool:
     if type(now_unix_ms) is not int or not 0 <= now_unix_ms < 2**63:
-        raise ValueError('CONTROL_DEADLINE_CLOCK_INVALID')
-    if (type(handoff_state) is not tuple or len(handoff_state) != 2
-            or any(type(value) is not bool for value in handoff_state) or all(handoff_state)):
-        raise ValueError('CONTROL_HANDOFF_STATE_INVALID')
+        raise ValueError("CONTROL_DEADLINE_CLOCK_INVALID")
+    if (
+        type(handoff_state) is not tuple
+        or len(handoff_state) != 2
+        or any(type(value) is not bool for value in handoff_state)
+        or all(handoff_state)
+    ):
+        raise ValueError("CONTROL_HANDOFF_STATE_INVALID")
     if coordinator is None or features is None:
         return False
     pending, result_ready = handoff_state
     if result_ready:
-        return pending_dispatch_budget_ready(coordinator, features,
-            now_unix_ms=now_unix_ms, state_buffer=state_buffer)
-    ready = bool(pending and coordinator.continuous_request_remaining_ms(
-        now_unix_ms=now_unix_ms) >= LOCAL_DISPATCH_RESERVE_MS)
+        return pending_dispatch_budget_ready(
+            coordinator, features, now_unix_ms=now_unix_ms, state_buffer=state_buffer
+        )
+    ready = bool(
+        pending
+        and coordinator.continuous_request_remaining_ms(now_unix_ms=now_unix_ms)
+        >= LOCAL_DISPATCH_RESERVE_MS
+    )
     return ready
 
 
@@ -225,23 +260,49 @@ class ReadyControlScheduler:
     #   depth_processing_failed、fault_active：深度失败和故障状态。
     # 输出：
     #   should_wait：当前仍可短暂让出处理机会时为 True。
-    def await_pending_result(self, *, now_monotonic: float, depth_sequence: int,
-                             continuous_pending: bool, result_ready: bool,
-                             perception_healthy: bool, features_retain_dispatch_budget: bool,
-                             depth_processing_failed: bool, fault_active: bool) -> bool:
-        if (not _finite_number(now_monotonic) or now_monotonic < 0
-                or now_monotonic < self._last_wait_clock
-                or type(depth_sequence) is not int or not 0 <= depth_sequence <= 2**63 - 1
-                or any(type(flag) is not bool for flag in (continuous_pending, result_ready,
-                    perception_healthy, features_retain_dispatch_budget,
-                    depth_processing_failed, fault_active))):
+    def await_pending_result(
+        self,
+        *,
+        now_monotonic: float,
+        depth_sequence: int,
+        continuous_pending: bool,
+        result_ready: bool,
+        perception_healthy: bool,
+        features_retain_dispatch_budget: bool,
+        depth_processing_failed: bool,
+        fault_active: bool,
+    ) -> bool:
+        if (
+            not _finite_number(now_monotonic)
+            or now_monotonic < 0
+            or now_monotonic < self._last_wait_clock
+            or type(depth_sequence) is not int
+            or not 0 <= depth_sequence <= 2**63 - 1
+            or any(
+                type(flag) is not bool
+                for flag in (
+                    continuous_pending,
+                    result_ready,
+                    perception_healthy,
+                    features_retain_dispatch_budget,
+                    depth_processing_failed,
+                    fault_active,
+                )
+            )
+        ):
             self._wait_until = 0.0
             return False
         self._last_wait_clock = now_monotonic
-        eligible = (continuous_pending and not result_ready and perception_healthy
-                    and features_retain_dispatch_budget and not depth_processing_failed
-                    and not fault_active and depth_sequence > self._last_priority_sequence
-                    and depth_sequence > 0)
+        eligible = (
+            continuous_pending
+            and not result_ready
+            and perception_healthy
+            and features_retain_dispatch_budget
+            and not depth_processing_failed
+            and not fault_active
+            and depth_sequence > self._last_priority_sequence
+            and depth_sequence > 0
+        )
         if not eligible:
             if self._wait_sequence == depth_sequence:
                 self._wait_until = min(self._wait_until, now_monotonic)
@@ -265,16 +326,40 @@ class ReadyControlScheduler:
     #   depth_processing_failed、fault_active：处理失败和故障状态。
     # 输出：
     #   eligible：所有精确类型和调度条件同时满足时为 True。
-    def eligible(self, *, depth_sequence: int, result_ready: bool,
-                 perception_healthy: bool, features_retain_dispatch_budget: bool,
-                 depth_processing_failed: bool, fault_active: bool) -> bool:
-        if (type(depth_sequence) is not int or not 0 <= depth_sequence <= 2**63 - 1
-                or any(type(flag) is not bool for flag in (result_ready, perception_healthy,
-                    features_retain_dispatch_budget, depth_processing_failed, fault_active))):
+    def eligible(
+        self,
+        *,
+        depth_sequence: int,
+        result_ready: bool,
+        perception_healthy: bool,
+        features_retain_dispatch_budget: bool,
+        depth_processing_failed: bool,
+        fault_active: bool,
+    ) -> bool:
+        if (
+            type(depth_sequence) is not int
+            or not 0 <= depth_sequence <= 2**63 - 1
+            or any(
+                type(flag) is not bool
+                for flag in (
+                    result_ready,
+                    perception_healthy,
+                    features_retain_dispatch_budget,
+                    depth_processing_failed,
+                    fault_active,
+                )
+            )
+        ):
             return False
-        eligible = bool(depth_sequence > self._last_priority_sequence and depth_sequence > 0
-                    and result_ready and perception_healthy and features_retain_dispatch_budget
-                    and not depth_processing_failed and not fault_active)
+        eligible = bool(
+            depth_sequence > self._last_priority_sequence
+            and depth_sequence > 0
+            and result_ready
+            and perception_healthy
+            and features_retain_dispatch_budget
+            and not depth_processing_failed
+            and not fault_active
+        )
         return eligible
 
     # 功能：
@@ -285,8 +370,11 @@ class ReadyControlScheduler:
     # 输出：
     #   None：不返回业务数据。
     def consume(self, depth_sequence: int) -> None:
-        if (type(depth_sequence) is not int or not 0 < depth_sequence <= 2**63 - 1
-                or depth_sequence <= self._last_priority_sequence):
+        if (
+            type(depth_sequence) is not int
+            or not 0 < depth_sequence <= 2**63 - 1
+            or depth_sequence <= self._last_priority_sequence
+        ):
             raise ValueError("CONTROL_PRIORITY_REQUIRES_INDEPENDENT_DEPTH_SEQUENCE")
         self._last_priority_sequence = depth_sequence
 
@@ -303,16 +391,38 @@ class ReadyControlScheduler:
 #   perception_healthy、depth_processing_failed、fault_active：现有安全状态。
 # 输出：
 #   ready：允许交接提示；执行仍须重新读取状态、校验感知及完整安全约束。
-def teacher_state_handoff_ready(*, enabled, scheduler, state_buffer, features, previous_state_ms, depth_sequence, now_unix_ms, perception_healthy, depth_processing_failed, fault_active) -> bool:
-    if enabled is not True or features is None or not scheduler.eligible(
-        depth_sequence=depth_sequence, result_ready=True, perception_healthy=perception_healthy,
-        features_retain_dispatch_budget=True, depth_processing_failed=depth_processing_failed,
-        fault_active=fault_active):
+def teacher_state_handoff_ready(
+    *,
+    enabled,
+    scheduler,
+    state_buffer,
+    features,
+    previous_state_ms,
+    depth_sequence,
+    now_unix_ms,
+    perception_healthy,
+    depth_processing_failed,
+    fault_active,
+) -> bool:
+    if (
+        enabled is not True
+        or features is None
+        or not scheduler.eligible(
+            depth_sequence=depth_sequence,
+            result_ready=True,
+            perception_healthy=perception_healthy,
+            features_retain_dispatch_budget=True,
+            depth_processing_failed=depth_processing_failed,
+            fault_active=fault_active,
+        )
+    ):
         return False
     if not state_buffer.newer_sample_available(previous_state_ms, now_unix_ms=now_unix_ms):
         return False
-    ready = (features.control_deadline_unix_ms(now_unix_ms=now_unix_ms) - now_unix_ms
-             >= LOCAL_DISPATCH_RESERVE_MS)
+    ready = (
+        features.control_deadline_unix_ms(now_unix_ms=now_unix_ms) - now_unix_ms
+        >= LOCAL_DISPATCH_RESERVE_MS
+    )
     return ready
 
 
@@ -349,25 +459,37 @@ class SensorArrivalScheduler:
     #   fault_active：当前是否存在禁止处理的故障。
     # 输出：
     #   eligible：新帧、频率与故障条件都满足时为 True。
-    def eligible(self, *, now_monotonic: float, sample_monotonic: float | None,
-                 processed_sample_monotonic: float, fault_active: bool,
-                 source_revision: int | None = None) -> bool:
-        if (type(fault_active) is not bool or fault_active or sample_monotonic is None
-                or any(not _finite_number(x)
-                       for x in (now_monotonic, sample_monotonic,
-                                 processed_sample_monotonic))
-                or now_monotonic < 0 or sample_monotonic < 0):
+    def eligible(
+        self,
+        *,
+        now_monotonic: float,
+        sample_monotonic: float | None,
+        processed_sample_monotonic: float,
+        fault_active: bool,
+        source_revision: int | None = None,
+    ) -> bool:
+        if (
+            type(fault_active) is not bool
+            or fault_active
+            or sample_monotonic is None
+            or any(
+                not _finite_number(x)
+                for x in (now_monotonic, sample_monotonic, processed_sample_monotonic)
+            )
+            or now_monotonic < 0
+            or sample_monotonic < 0
+        ):
             return False
         source_advanced = bool(
-            type(source_revision) is int and source_revision >= 0
+            type(source_revision) is int
+            and source_revision >= 0
             and self._unpaired_source_revision is not None
             and source_revision > self._unpaired_source_revision
             and now_monotonic >= self._last_attempt
             and now_monotonic >= self._last_processed + self._period
         )
         eligible = bool(
-            0 <= now_monotonic - sample_monotonic
-            <= LOCAL_SENSOR_OBSERVATION_MAXIMUM_AGE_SECONDS
+            0 <= now_monotonic - sample_monotonic <= LOCAL_SENSOR_OBSERVATION_MAXIMUM_AGE_SECONDS
             and sample_monotonic > processed_sample_monotonic
             and (now_monotonic >= self._last_attempt + self._period or source_advanced)
         )
@@ -381,8 +503,11 @@ class SensorArrivalScheduler:
     # 输出：
     #   None：不返回业务数据。
     def record_attempt(self, *, now_monotonic: float) -> None:
-        if (not _finite_number(now_monotonic)
-                or now_monotonic < 0 or now_monotonic < self._last_attempt):
+        if (
+            not _finite_number(now_monotonic)
+            or now_monotonic < 0
+            or now_monotonic < self._last_attempt
+        ):
             raise ValueError("SENSOR_ARRIVAL_CLOCK_INVALID")
         self._last_attempt = now_monotonic
         self._last_processed = now_monotonic
@@ -391,16 +516,22 @@ class SensorArrivalScheduler:
     # 功能：未配对尝试只限制重复轮询；实际新里程计到达可提前重试，重处理仍受原频率约束。
     # 输入：真实尝试时刻、尝试前来源代次与是否已选到完整配对。
     # 输出：无；不推进图像来源时间，也不把重发缓存当作新来源。
-    def record_source_selection(self, *, now_monotonic: float,
-                                source_revision: int | None, paired: bool) -> None:
-        if (type(paired) is not bool or (source_revision is not None
-                and (type(source_revision) is not int or source_revision < 0))):
+    def record_source_selection(
+        self, *, now_monotonic: float, source_revision: int | None, paired: bool
+    ) -> None:
+        if type(paired) is not bool or (
+            source_revision is not None
+            and (type(source_revision) is not int or source_revision < 0)
+        ):
             raise ValueError("SENSOR_ARRIVAL_SOURCE_INVALID")
         if paired:
             self.record_attempt(now_monotonic=now_monotonic)
             return
-        if (not _finite_number(now_monotonic) or now_monotonic < 0
-                or now_monotonic < self._last_attempt):
+        if (
+            not _finite_number(now_monotonic)
+            or now_monotonic < 0
+            or now_monotonic < self._last_attempt
+        ):
             raise ValueError("SENSOR_ARRIVAL_CLOCK_INVALID")
         self._last_attempt = now_monotonic
         self._unpaired_source_revision = source_revision
@@ -417,11 +548,17 @@ class SensorArrivalScheduler:
 #   newer_depth_waiting：是否还有更新的深度帧等待处理。
 # 输出：
 #   allowed：当前可以开始输入准备时为 True。
-def model_input_work_allowed(*, continuous_control: bool, handoff_tick: bool,
-                             new_depth_frame: bool, newer_depth_waiting: bool) -> bool:
-    if any(type(flag) is not bool for flag in (
-        continuous_control, handoff_tick, new_depth_frame, newer_depth_waiting
-    )):
+def model_input_work_allowed(
+    *,
+    continuous_control: bool,
+    handoff_tick: bool,
+    new_depth_frame: bool,
+    newer_depth_waiting: bool,
+) -> bool:
+    if any(
+        type(flag) is not bool
+        for flag in (continuous_control, handoff_tick, new_depth_frame, newer_depth_waiting)
+    ):
         return False
     if not continuous_control:
         return True
@@ -446,7 +583,7 @@ class InterpreterPauseMonitor:
         self._longest = []
         self._by_generation = {}
         self._count = 0
-        self._total_ms = self._maximum_ms = 0.
+        self._total_ms = self._maximum_ms = 0.0
         self._callback = self._observe
         gc.callbacks.append(self._callback)
 
@@ -459,8 +596,12 @@ class InterpreterPauseMonitor:
     # 输出：
     #   None：不返回业务数据。
     def _observe(self, phase, info):
-        if (self._closed or type(info) is not dict or type(info.get("generation")) is not int
-                or info["generation"] not in (0, 1, 2)):
+        if (
+            self._closed
+            or type(info) is not dict
+            or type(info.get("generation")) is not int
+            or info["generation"] not in (0, 1, 2)
+        ):
             return
         generation = info["generation"]
         if phase == "start":
@@ -473,26 +614,35 @@ class InterpreterPauseMonitor:
                 return
             now = time.perf_counter()
             collected = info.get("collected", 0)
-            if (not _finite_number(now) or type(collected) is not int
-                    or not 0 <= collected <= 2**63 - 1):
+            if (
+                not _finite_number(now)
+                or type(collected) is not int
+                or not 0 <= collected <= 2**63 - 1
+            ):
                 return
-            elapsed = (now - started[0])*1000
-            if not math.isfinite(elapsed) or elapsed < 0 or not math.isfinite(
-                self._total_ms + elapsed
+            elapsed = (now - started[0]) * 1000
+            if (
+                not math.isfinite(elapsed)
+                or elapsed < 0
+                or not math.isfinite(self._total_ms + elapsed)
             ):
                 return
             self._count += 1
             self._total_ms += elapsed
             self._maximum_ms = max(self._maximum_ms, elapsed)
-            counts = self._by_generation.setdefault(generation, {"collections": 0,
-                "total_pause_ms": 0., "collected": 0})
+            counts = self._by_generation.setdefault(
+                generation, {"collections": 0, "total_pause_ms": 0.0, "collected": 0}
+            )
             counts["collections"] += 1
             counts["total_pause_ms"] += elapsed
             counts["collected"] += collected
-            if elapsed >= 1.:
-                row = {"started_at_unix_ms": started[1],
-                    "duration_ms": elapsed, "generation": generation,
-                    "collected": collected}
+            if elapsed >= 1.0:
+                row = {
+                    "started_at_unix_ms": started[1],
+                    "duration_ms": elapsed,
+                    "generation": generation,
+                    "collected": collected,
+                }
                 self._recent.append(row)
                 entry = elapsed, self._count, row
                 if len(self._longest) < 16:
@@ -511,15 +661,17 @@ class InterpreterPauseMonitor:
         self._starts.clear()
         if self._callback in gc.callbacks:
             gc.callbacks.remove(self._callback)
-        summary = {"collection_count": self._count, "total_pause_ms": self._total_ms,
-                "initial_thresholds": list(self._initial_thresholds),
-                "final_thresholds": list(gc.get_threshold()),
-                "maximum_pause_ms": self._maximum_ms,
-                "startup_frozen_objects": gc.get_freeze_count(),
-                "generations": {str(key): dict(value)
-                                for key, value in self._by_generation.items()},
-                "longest_pauses": [dict(row) for _, _, row in sorted(self._longest, reverse=True)],
-                "latest_pauses_at_least_one_ms": [dict(row) for row in self._recent]}
+        summary = {
+            "collection_count": self._count,
+            "total_pause_ms": self._total_ms,
+            "initial_thresholds": list(self._initial_thresholds),
+            "final_thresholds": list(gc.get_threshold()),
+            "maximum_pause_ms": self._maximum_ms,
+            "startup_frozen_objects": gc.get_freeze_count(),
+            "generations": {str(key): dict(value) for key, value in self._by_generation.items()},
+            "longest_pauses": [dict(row) for _, _, row in sorted(self._longest, reverse=True)],
+            "latest_pauses_at_least_one_ms": [dict(row) for row in self._recent],
+        }
         return summary
 
 
@@ -552,13 +704,17 @@ class SimulationSourceIntervals:
     #   simulation_time_ns：发布者模拟时间，未提供时保持 None。
     # 输出：
     #   None：不返回业务数据。
-    def observe(self, received_monotonic: float, received_unix_ms: int,
-                simulation_time_ns: int | None) -> None:
-        if (not _finite_number(received_monotonic) or received_monotonic < 0
-                or type(received_unix_ms) is not int or not 0 <= received_unix_ms <= 2**63 - 1
-                or simulation_time_ns is not None and (
-                    type(simulation_time_ns) is not int
-                    or not 0 <= simulation_time_ns <= 2**63 - 1)):
+    def observe(
+        self, received_monotonic: float, received_unix_ms: int, simulation_time_ns: int | None
+    ) -> None:
+        if (
+            not _finite_number(received_monotonic)
+            or received_monotonic < 0
+            or type(received_unix_ms) is not int
+            or not 0 <= received_unix_ms <= 2**63 - 1
+            or simulation_time_ns is not None
+            and (type(simulation_time_ns) is not int or not 0 <= simulation_time_ns <= 2**63 - 1)
+        ):
             raise ValueError("SIMULATION_SOURCE_INTERVAL_CLOCK_INVALID")
         with self._lock:
             if self._previous is not None:
@@ -573,12 +729,16 @@ class SimulationSourceIntervals:
                 )
                 if simulation_delta_ms is not None and simulation_delta_ms < 0:
                     self._clock_regressions += 1
-                entry = (gap_ms, self._count + 1, {
-                    "received_at_unix_ms": received_unix_ms,
-                    "receive_gap_ms": gap_ms,
-                    "publisher_simulation_delta_ms": simulation_delta_ms,
-                    "received_sequence": self._count + 1,
-                })
+                entry = (
+                    gap_ms,
+                    self._count + 1,
+                    {
+                        "received_at_unix_ms": received_unix_ms,
+                        "receive_gap_ms": gap_ms,
+                        "publisher_simulation_delta_ms": simulation_delta_ms,
+                        "received_sequence": self._count + 1,
+                    },
+                )
                 if len(self._longest) < 20:
                     heapq.heappush(self._longest, entry)
                 else:
@@ -597,8 +757,9 @@ class SimulationSourceIntervals:
             summary = {
                 "received_count": self._count,
                 "publisher_clock_regressions": self._clock_regressions,
-                "longest_receive_intervals": [dict(row) for _, _, row in sorted(
-                    self._longest, reverse=True)],
+                "longest_receive_intervals": [
+                    dict(row) for _, _, row in sorted(self._longest, reverse=True)
+                ],
                 "purpose": "diagnostics-only; no freshness or control authority",
             }
             return summary

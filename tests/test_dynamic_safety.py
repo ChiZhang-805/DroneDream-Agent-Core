@@ -412,13 +412,20 @@ def test_crossing_obstacle_changes_local_motion() -> None:
 #   None：断言这些场景不能给出动态恢复监督证据。
 @pytest.mark.parametrize("fault", ["far", "stale-perception", "stale-track"])
 def test_nearest_obstacle_is_not_automatically_an_avoidance_cause(fault):
-    obstacle = DynamicObstacleObservation(obstacle_id="moving-person", position_m=Vector3(x=10, y=0, z=1),
-        velocity_mps=Vector3(x=0, y=.3, z=0), radius_m=.3, height_m=1.7, confidence=.9, age_seconds=0.)
+    obstacle = DynamicObstacleObservation(
+        obstacle_id="moving-person",
+        position_m=Vector3(x=10, y=0, z=1),
+        velocity_mps=Vector3(x=0, y=0.3, z=0),
+        radius_m=0.3,
+        height_m=1.7,
+        confidence=0.9,
+        age_seconds=0.0,
+    )
     request = _request(obstacles=[obstacle])
     if fault == "stale-perception":
-        request.perception_stream_age_seconds = 2.
+        request.perception_stream_age_seconds = 2.0
     elif fault == "stale-track":
-        request.dynamic_obstacles[0].age_seconds = 2.
+        request.dynamic_obstacles[0].age_seconds = 2.0
     decision = predictive_safety_decision(request, [])
     assert decision.threat_obstacle_id == "moving-person"
     assert decision.avoidance_obstacle_id is None
@@ -434,8 +441,15 @@ def test_nearest_obstacle_is_not_automatically_an_avoidance_cause(fault):
 # 输出：
 #   None：断言证据序列化保留正确的原动作约束身份。
 def test_dynamic_avoidance_identity_survives_serialization():
-    crossing = DynamicObstacleObservation(obstacle_id="crossing", position_m=Vector3(x=2, y=-1, z=1),
-        velocity_mps=Vector3(x=0, y=1, z=0), radius_m=.3, height_m=1.7, confidence=.95, age_seconds=.05)
+    crossing = DynamicObstacleObservation(
+        obstacle_id="crossing",
+        position_m=Vector3(x=2, y=-1, z=1),
+        velocity_mps=Vector3(x=0, y=1, z=0),
+        radius_m=0.3,
+        height_m=1.7,
+        confidence=0.95,
+        age_seconds=0.05,
+    )
     decision = predictive_safety_decision(_request(obstacles=[crossing]), [])
     assert decision.avoidance_obstacle_id == "crossing"
     decision.threat_obstacle_id = "static:different-nearest-after-avoidance"
@@ -452,11 +466,15 @@ def test_dynamic_avoidance_identity_survives_serialization():
 def test_candidate_budget_filters_before_ranking():
     request = _request()
     original = predictive_safety_decision(request, [])
-    assert original.selected_velocity_mps.x > .5
-    selected = predictive_safety_decision(request, [], candidate_check=lambda v, clearance, yaw: v[0] <= .5)
+    assert original.selected_velocity_mps.x > 0.5
+    selected = predictive_safety_decision(
+        request, [], candidate_check=lambda v, clearance, yaw: v[0] <= 0.5
+    )
     assert selected.action != "hold"
-    assert selected.selected_velocity_mps.x <= .5
-    assert math.hypot(*selected.selected_velocity_mps.model_dump().values()) <= request.max_speed_mps
+    assert selected.selected_velocity_mps.x <= 0.5
+    assert (
+        math.hypot(*selected.selected_velocity_mps.model_dump().values()) <= request.max_speed_mps
+    )
     assert selected.minimum_predicted_clearance_m >= request.required_clearance_m
 
 
@@ -491,7 +509,7 @@ def test_selected_candidate_budget_is_rechecked():
 
     def check(velocity, clearance, yaw):
         counts[velocity] = counts.get(velocity, 0) + 1
-        return velocity[0] <= .5 and counts[velocity] == 1
+        return velocity[0] <= 0.5 and counts[velocity] == 1
 
     decision = predictive_safety_decision(_request(), [], candidate_check=check)
     assert decision.action == "hold"
@@ -938,9 +956,7 @@ def test_static_penetration_escape_breaks_circular_unobserved_swept_space_hold()
     decision = predictive_safety_decision(
         request,
         [floor],
-        motion_check=lambda _request, _velocity, _path: [
-            "SWEPT_SPACE_UNOBSERVED_OR_BLOCKED"
-        ],
+        motion_check=lambda _request, _velocity, _path: ["SWEPT_SPACE_UNOBSERVED_OR_BLOCKED"],
         candidate_check=lambda _velocity, _clearance, _yaw: False,
         preferred_speed_mps=0.32,
     )
@@ -984,9 +1000,7 @@ def test_positive_clearance_escape_breaks_circular_unobserved_swept_space_hold()
     decision = predictive_safety_decision(
         request,
         [floor],
-        motion_check=lambda _request, _velocity, _path: [
-            "SWEPT_SPACE_UNOBSERVED_OR_BLOCKED"
-        ],
+        motion_check=lambda _request, _velocity, _path: ["SWEPT_SPACE_UNOBSERVED_OR_BLOCKED"],
         candidate_check=lambda _velocity, _clearance, _yaw: False,
         preferred_speed_mps=0.2,
     )

@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .control_timing import (
-    LOCAL_SENSOR_OBSERVATION_MAXIMUM_AGE_SECONDS,
     LOCAL_RANGE_OBSERVATION_MAXIMUM_AGE_SECONDS,
+    LOCAL_SENSOR_OBSERVATION_MAXIMUM_AGE_SECONDS,
 )
 
 
@@ -183,8 +183,10 @@ def observation_validity(
         return result("reject", 0, "invalid-motion-or-uncertainty-bound")
     if margin_kind not in ("checked-trajectory-slack", "swept-free-distance"):
         return result("reject", 0, "invalid-margin-kind")
-    if (not _nonnegative(maximum_observation_age_seconds)
-            or not 0 < maximum_observation_age_seconds <= LOCAL_RANGE_OBSERVATION_MAXIMUM_AGE_SECONDS):
+    if (
+        not _nonnegative(maximum_observation_age_seconds)
+        or not 0 < maximum_observation_age_seconds <= LOCAL_RANGE_OBSERVATION_MAXIMUM_AGE_SECONDS
+    ):
         return result("reject", 0, "invalid-observation-age-bound")
     hard_ms = math.floor(maximum_observation_age_seconds * 1000)
     deadline = min(source + hard_ms, inherited_deadline_unix_ms)
@@ -267,7 +269,10 @@ def publication_deadline(
 def image_control_deadline(image: Mapping[str, object], *, now_unix_ms: int) -> int:
     if not isinstance(image, Mapping) or type(now_unix_ms) is not int or now_unix_ms < 0:
         return 0
-    if image.get("timestamp_basis") not in {"simulation-scene-capture", "native-simulation-preupdate"}:
+    if image.get("timestamp_basis") not in {
+        "simulation-scene-capture",
+        "native-simulation-preupdate",
+    }:
         return 0
     source_ns, received_ns = image.get("scene_source_unix_ns"), image.get("host_received_unix_ns")
     if (
@@ -277,5 +282,6 @@ def image_control_deadline(image: Mapping[str, object], *, now_unix_ms: int) -> 
     ):
         return 0
     deadline = source_ns // 1_000_000 + math.floor(
-        LOCAL_SENSOR_OBSERVATION_MAXIMUM_AGE_SECONDS * 1000)
+        LOCAL_SENSOR_OBSERVATION_MAXIMUM_AGE_SECONDS * 1000
+    )
     return deadline if deadline > now_unix_ms else 0

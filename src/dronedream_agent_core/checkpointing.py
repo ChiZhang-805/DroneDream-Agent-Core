@@ -20,12 +20,12 @@ from .contracts import (
     RuntimeCheckpointRequest,
     RuntimeReplacementTrack,
 )
+from .control_files import publish_runtime_json as _atomic_json
 from .extensions import ExtensionExecutionError
 from .hashing import sha256_json
 from .model_harness.model_port import ProviderName, StructuredModelPort
 from .plugin_files import read_plugin_file
 from .prompts import EXECUTION_MONITOR
-from .runtime_control_io import publish_runtime_json as _atomic_json
 from .runtime_plugins import (
     all_required_gates_passed,
     append_hook_receipts,
@@ -105,9 +105,7 @@ def _advisory_unavailable_decision(
     assessment = RuntimeAssessment(
         action="hold",
         issue_codes=["MODEL_ADVISORY_UNAVAILABLE"],
-        repair_hint=(
-            "模型建议暂不可用；继续依据遥测门控执行局部纠偏、重规划或受控返航。"
-        ),
+        repair_hint=("模型建议暂不可用；继续依据遥测门控执行局部纠偏、重规划或受控返航。"),
     )
     return RuntimeCheckpointDecision(
         request_sha256=sha256_json(request),
@@ -305,10 +303,12 @@ class CheckpointCoordinator:
                     active_track = replacement.track
                     checkpoint = None
                     if replacement.runtime_checkpoints is not None:
-                        known_checkpoints.update({
-                            item.checkpoint_id: item
-                            for item in replacement.runtime_checkpoints.checkpoints
-                        })
+                        known_checkpoints.update(
+                            {
+                                item.checkpoint_id: item
+                                for item in replacement.runtime_checkpoints.checkpoints
+                            }
+                        )
                         checkpoint = next(
                             (
                                 item
@@ -434,32 +434,32 @@ class CheckpointCoordinator:
                     raise
                 append_hook_receipts(self.receipt_path, checkpoint_receipts)
                 model_input = {
-                        "mission_contract": self.prepared.contract.model_dump(mode="json"),
-                        "task_graph": active_task_graph.model_dump(mode="json"),
-                        "segment_summary": {
-                            "segment_id": segment.segment_id,
-                            "task_id": segment.task_id,
-                            "from_node": segment.from_node,
-                            "to_node": segment.to_node,
-                            "path_point_count": len(segment.path),
-                            "path_sha256": sha256_json(segment.path),
-                            "coordinate_frame": "qualified map world ENU",
-                        },
-                        "checkpoint_request": request.model_dump(mode="json"),
-                        "checkpoint_index_semantics": (
-                            "global zero-based index within complete px4_track.points"
-                        ),
-                        "px4_coordinate_contract": (
-                            active_track.coordinate_contract.model_dump(mode="json")
-                        ),
-                        "expected_commanded_position_ned_m": expected_ned,
-                        "code_computed_binding_gates": binding_gates,
-                        "plugin_anomaly_evaluations": anomaly_evaluations,
-                        "immutable_rule": (
-                            "all deterministic gates must be true; model output has no "
-                            "actuator authority"
-                        ),
-                    }
+                    "mission_contract": self.prepared.contract.model_dump(mode="json"),
+                    "task_graph": active_task_graph.model_dump(mode="json"),
+                    "segment_summary": {
+                        "segment_id": segment.segment_id,
+                        "task_id": segment.task_id,
+                        "from_node": segment.from_node,
+                        "to_node": segment.to_node,
+                        "path_point_count": len(segment.path),
+                        "path_sha256": sha256_json(segment.path),
+                        "coordinate_frame": "qualified map world ENU",
+                    },
+                    "checkpoint_request": request.model_dump(mode="json"),
+                    "checkpoint_index_semantics": (
+                        "global zero-based index within complete px4_track.points"
+                    ),
+                    "px4_coordinate_contract": (
+                        active_track.coordinate_contract.model_dump(mode="json")
+                    ),
+                    "expected_commanded_position_ned_m": expected_ned,
+                    "code_computed_binding_gates": binding_gates,
+                    "plugin_anomaly_evaluations": anomaly_evaluations,
+                    "immutable_rule": (
+                        "all deterministic gates must be true; model output has no "
+                        "actuator authority"
+                    ),
+                }
                 try:
                     if self.port is None:
                         raise self._port_init_error or RuntimeError(
@@ -470,9 +470,7 @@ class CheckpointCoordinator:
                         output_type=RuntimeAssessment,
                         instructions=instructions,
                         input_artifact=model_input,
-                        context_id=(
-                            f"{self.prepared.contract.conversation_id}::execution_monitor"
-                        ),
+                        context_id=(f"{self.prepared.contract.conversation_id}::execution_monitor"),
                     )
                 except Exception as error:
                     decision = _advisory_unavailable_decision(

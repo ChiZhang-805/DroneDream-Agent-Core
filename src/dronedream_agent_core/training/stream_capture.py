@@ -20,9 +20,9 @@ from ..contracts import (
     RuntimeLocalSafetyCommand,
     RuntimeLocalSafetyObservation,
 )
-from ..control_execution_evidence import ControlApplicationRecord
+from ..control_evidence import ControlApplicationRecord
 from ..hashing import sha256_json
-from ..pilot_control_mapping import physical_pilot_request
+from ..pilot_mapping import physical_pilot_request
 from ..plugin_files import read_plugin_file
 from ..runtime_evidence import (
     control_evidence_inventory,

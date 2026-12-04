@@ -19,7 +19,9 @@ Contract = TypeVar("Contract", bound=BaseModel)
 #   node_limit：最大 JSON 节点数。
 # 输出：
 #   artifact：通过 JSON 边界与模型严格校验的契约对象。
-def decode_contract_json(raw: str | bytes, contract: type[Contract], *, limit: int, node_limit: int) -> Contract:
+def decode_contract_json(
+    raw: str | bytes, contract: type[Contract], *, limit: int, node_limit: int
+) -> Contract:
     decode_json(raw, limit=limit, node_limit=node_limit)
     # 不能把 decode_json 的字典交给 model_validate：严格 datetime 字段在 Python 模式
     # 只接受 datetime 对象，而持久化 JSON 只能用时间字符串表示。

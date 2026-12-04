@@ -6,9 +6,9 @@ import re
 from pathlib import Path
 
 from .contracts import RuntimeControlSession, RuntimeReplacementTrack
+from .control_files import read_runtime_object
 from .hashing import sha256_json
 from .plugin_files import check_plain_plugin_path
-from .runtime_control_io import read_runtime_object
 from .runtime_plugins import all_required_gates_passed
 
 
@@ -40,7 +40,10 @@ def _read_object(path: Path, *, maximum_bytes: int) -> dict:
 # 输出：
 #   gates：执行身份、序号、摘要及核心安全门控的检查结果。
 def replacement_adoption_gates(
-    *, adoption: dict[str, object], replacement: RuntimeReplacementTrack, execution_id: str,
+    *,
+    adoption: dict[str, object],
+    replacement: RuntimeReplacementTrack,
+    execution_id: str,
 ) -> dict[str, bool]:
     gates = {
         "execution": adoption.get("execution_id") == execution_id,
@@ -55,14 +58,16 @@ def replacement_adoption_gates(
         "replacement_gates": all_required_gates_passed(replacement.deterministic_gates),
     }
     if replacement.revised_task_graph is not None:
-        gates.update({
-            "task_graph_hash": adoption.get("task_graph_sha256")
-            == sha256_json(replacement.revised_task_graph),
-            "checkpoint_contract_hash": adoption.get("runtime_checkpoints_sha256")
-            == sha256_json(replacement.runtime_checkpoints),
-            "runtime_action_contract_hash": adoption.get("runtime_actions_sha256")
-            == sha256_json(replacement.runtime_actions),
-        })
+        gates.update(
+            {
+                "task_graph_hash": adoption.get("task_graph_sha256")
+                == sha256_json(replacement.revised_task_graph),
+                "checkpoint_contract_hash": adoption.get("runtime_checkpoints_sha256")
+                == sha256_json(replacement.runtime_checkpoints),
+                "runtime_action_contract_hash": adoption.get("runtime_actions_sha256")
+                == sha256_json(replacement.runtime_actions),
+            }
+        )
     return gates
 
 
@@ -75,7 +80,9 @@ def replacement_adoption_gates(
 # 输出：
 #   replacement：完整绑定的已采纳替换制品；尚未采纳新计划时为 None。
 def load_active_replacement(
-    control_dir: Path, *, execution_id: str | None = None,
+    control_dir: Path,
+    *,
+    execution_id: str | None = None,
 ) -> RuntimeReplacementTrack | None:
     active_path = control_dir / "active-track.json"
     try:
@@ -100,13 +107,18 @@ def load_active_replacement(
     if not isinstance(message_id, str) or not re.fullmatch(r"runtime-msg-[0-9a-f]{32}", message_id):
         raise RuntimeRevisionError("RUNTIME_ACTIVE_REVISION_MESSAGE_INVALID")
     try:
-        replacement = RuntimeReplacementTrack.model_validate(_read_object(
-            control_dir / "replacements" / f"{message_id}.json", maximum_bytes=16 * 1024 * 1024,
-        ))
+        replacement = RuntimeReplacementTrack.model_validate(
+            _read_object(
+                control_dir / "replacements" / f"{message_id}.json",
+                maximum_bytes=16 * 1024 * 1024,
+            )
+        )
     except ValueError as error:
         raise RuntimeRevisionError("RUNTIME_ACTIVE_REVISION_ARTIFACT_INVALID") from error
     gates = replacement_adoption_gates(
-        adoption=adoption, replacement=replacement, execution_id=execution_id,
+        adoption=adoption,
+        replacement=replacement,
+        execution_id=execution_id,
     )
     if not all(gates.values()):
         failed = ",".join(name for name, accepted in gates.items() if not accepted)

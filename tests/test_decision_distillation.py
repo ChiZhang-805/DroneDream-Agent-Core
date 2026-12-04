@@ -3,8 +3,8 @@
 import pytest
 import torch
 
-from dronedream_agent_core.laya_uav_training import set_cross_entropy
-from scripts.train_decision_student import student_loss
+from dronedream_agent_core.laya_training import set_cross_entropy
+from scripts.train_student import student_loss
 
 
 # 功能：关闭教师时严格等价监督基线；有教师时梯度只流向学生；输出：原标签不变。

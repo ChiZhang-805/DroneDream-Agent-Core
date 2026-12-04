@@ -14,8 +14,8 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 from zipfile import ZipFile
 
+from dronedream_agent_core.control_files import publish_runtime_json, read_runtime_object
 from dronedream_agent_core.plugin_files import check_plain_plugin_path, read_plugin_file
-from dronedream_agent_core.runtime_control_io import publish_runtime_json, read_runtime_object
 from dronedream_plugin_sdk.protocol import encode_json
 
 MAX_CHECKPOINT_BYTES = 256 * 1024**2
@@ -50,8 +50,11 @@ def cpu_snapshot(value):
             raise ValueError("VISION_CHECKPOINT_STRUCTURE_BUDGET_EXCEEDED")
         if isinstance(item, torch.Tensor):
             budget[0] += item.numel() * item.element_size()
-            if (item.layout != torch.strided or budget[0] > MAX_CHECKPOINT_BYTES
-                    or not torch.isfinite(item).all()):
+            if (
+                item.layout != torch.strided
+                or budget[0] > MAX_CHECKPOINT_BYTES
+                or not torch.isfinite(item).all()
+            ):
                 raise ValueError("VISION_CHECKPOINT_TENSOR_INVALID")
             copied = item.detach().cpu().clone()
         elif type(item) is dict:
@@ -122,12 +125,26 @@ class VisionTrainingSession:
     #   checkpoint_batches、max_seconds、patience：保存间隔、批次边界预算和早停轮数。
     # 输出：
     #   None：初始化作业状态，不启动 GPU、训练或计费资源。
-    def __init__(self, directory, binding, *, resume=False, checkpoint_batches=100,
-                 max_seconds=3600.0, patience=5):
-        if (type(resume) is not bool or type(checkpoint_batches) is not int
-                or not 1 <= checkpoint_batches <= 10_000 or type(patience) is not int
-                or not 1 <= patience <= 1000 or type(max_seconds) not in (int, float)
-                or not math.isfinite(max_seconds) or not 1 <= max_seconds <= 604_800):
+    def __init__(
+        self,
+        directory,
+        binding,
+        *,
+        resume=False,
+        checkpoint_batches=100,
+        max_seconds=3600.0,
+        patience=5,
+    ):
+        if (
+            type(resume) is not bool
+            or type(checkpoint_batches) is not int
+            or not 1 <= checkpoint_batches <= 10_000
+            or type(patience) is not int
+            or not 1 <= patience <= 1000
+            or type(max_seconds) not in (int, float)
+            or not math.isfinite(max_seconds)
+            or not 1 <= max_seconds <= 604_800
+        ):
             raise ValueError("VISION_SESSION_OPTIONS_INVALID")
         self.directory = Path(directory).absolute()
         check_plain_plugin_path(self.directory)
@@ -197,17 +214,24 @@ class VisionTrainingSession:
             return
         record = read_runtime_object(self.directory / "latest.json")
         name = record.get("file")
-        if (record.get("schema") != SESSION_SCHEMA or record.get("binding_sha256") != self.digest
-                or type(name) is not str or Path(name).name != name
-                or not name.startswith("checkpoint-") or not name.endswith(".pt")):
+        if (
+            record.get("schema") != SESSION_SCHEMA
+            or record.get("binding_sha256") != self.digest
+            or type(name) is not str
+            or Path(name).name != name
+            or not name.startswith("checkpoint-")
+            or not name.endswith(".pt")
+        ):
             raise ValueError("VISION_SESSION_BINDING_MISMATCH")
         raw = read_plugin_file(self.directory / name, limit=MAX_CHECKPOINT_BYTES)
         if hashlib.sha256(raw).hexdigest() != record.get("sha256"):
             raise ValueError("VISION_CHECKPOINT_HASH_MISMATCH")
         with ZipFile(BytesIO(raw)) as archive:
             entries = archive.infolist()
-            if (len(entries) > 10_000
-                    or sum(entry.file_size for entry in entries) > MAX_CHECKPOINT_BYTES):
+            if (
+                len(entries) > 10_000
+                or sum(entry.file_size for entry in entries) > MAX_CHECKPOINT_BYTES
+            ):
                 raise ValueError("VISION_CHECKPOINT_ARCHIVE_OVERSIZED")
         state = cpu_snapshot(torch.load(BytesIO(raw), map_location="cpu", weights_only=True))
         if state.get("schema") != SESSION_SCHEMA or state.get("binding") != self.binding:
@@ -215,23 +239,34 @@ class VisionTrainingSession:
         for key in ("next_epoch", "next_batch", "steps", "stale_epochs"):
             if type(state.get(key)) is not int or not 0 <= state[key] <= 1_000_000_000:
                 raise ValueError("VISION_CHECKPOINT_PROGRESS_INVALID")
-        if any(record.get(key) != state[key] or type(record.get(key)) is not int
-               for key in ("next_epoch", "next_batch", "steps")):
+        if any(
+            record.get(key) != state[key] or type(record.get(key)) is not int
+            for key in ("next_epoch", "next_batch", "steps")
+        ):
             raise ValueError("VISION_CHECKPOINT_RECEIPT_PROGRESS_MISMATCH")
         history = state.get("history")
-        if (type(history) is not list or len(history) != state["next_epoch"]
-                or state["stale_epochs"] > len(history)
-                or any(type(row) is not dict or type(row.get("epoch")) is not int
-                       or row["epoch"] != index for index, row in enumerate(history))):
+        if (
+            type(history) is not list
+            or len(history) != state["next_epoch"]
+            or state["stale_epochs"] > len(history)
+            or any(
+                type(row) is not dict or type(row.get("epoch")) is not int or row["epoch"] != index
+                for index, row in enumerate(history)
+            )
+        ):
             raise ValueError("VISION_CHECKPOINT_VALIDATION_HISTORY_INVALID")
-        from dronedream_agent_core.local_vision_training import LocalVisionTrainingMetrics
+        from dronedream_agent_core.vision_training import LocalVisionTrainingMetrics
 
-        scores = [LocalVisionTrainingMetrics.model_validate(row.get("metrics")).mean_loss
-                  for row in history]
+        scores = [
+            LocalVisionTrainingMetrics.model_validate(row.get("metrics")).mean_loss
+            for row in history
+        ]
         score, best_state = state.get("best_score"), state.get("best_state")
-        if (bool(scores) != (best_state is not None) or bool(scores) != (score is not None)
-                or (scores and (type(score) not in (int, float)
-                                or abs(min(scores) - score) > 1e-6))):
+        if (
+            bool(scores) != (best_state is not None)
+            or bool(scores) != (score is not None)
+            or (scores and (type(score) not in (int, float) or abs(min(scores) - score) > 1e-6))
+        ):
             raise ValueError("VISION_CHECKPOINT_BEST_STATE_INCONSISTENT")
         # 不修补缺少/多余层；新旧模型结构不匹配必须重新确认训练配置。
         model.load_state_dict(state["model"], strict=True)
@@ -241,8 +276,15 @@ class VisionTrainingSession:
             if not torch.cuda.is_available():
                 raise ValueError("VISION_CHECKPOINT_CUDA_REQUIRED")
             torch.cuda.set_rng_state_all(state["rng_cuda"])
-        for key in ("next_epoch", "next_batch", "steps", "stale_epochs", "best_score",
-                    "best_state", "history"):
+        for key in (
+            "next_epoch",
+            "next_batch",
+            "steps",
+            "stale_epochs",
+            "best_score",
+            "best_state",
+            "history",
+        ):
             setattr(self, key, state[key])
         model.initialization_record = state["initialization"]
         self.last_record = record
@@ -254,9 +296,12 @@ class VisionTrainingSession:
     # 输出：
     #   None：恢复进度能精确对应当前数据时通过。
     def validate_progress(self, batch_count, epoch_count):
-        if (self.next_epoch > epoch_count or self.next_batch > batch_count
-                or (self.next_epoch == epoch_count and self.next_batch != 0)
-                or self.steps != self.next_epoch * batch_count + self.next_batch):
+        if (
+            self.next_epoch > epoch_count
+            or self.next_batch > batch_count
+            or (self.next_epoch == epoch_count and self.next_batch != 0)
+            or self.steps != self.next_epoch * batch_count + self.next_batch
+        ):
             raise ValueError("LOCAL_VISION_CHECKPOINT_PROGRESS_OUT_OF_RANGE")
 
     # 功能：
@@ -277,20 +322,36 @@ class VisionTrainingSession:
             if existing_bytes + MAX_CHECKPOINT_BYTES > MAX_SESSION_CHECKPOINT_BYTES:
                 # 保留最近完整恢复点，不自动删除历史或冒险把磁盘写满。
                 raise ValueError("VISION_SESSION_STORAGE_BUDGET_EXCEEDED")
-        state = cpu_snapshot({
-            "schema": SESSION_SCHEMA, "binding": self.binding,
-            "model": dict(model.state_dict()), "optimizer": optimizer.state_dict(),
-            "rng_cpu": torch.get_rng_state(),
-            "rng_cuda": torch.cuda.get_rng_state_all() if next(model.parameters()).is_cuda else [],
-            "initialization": model.initialization_record,
-            "next_epoch": self.next_epoch, "next_batch": self.next_batch, "steps": self.steps,
-            "best_score": self.best_score, "best_state": self.best_state,
-            "stale_epochs": self.stale_epochs, "history": self.history,
-        })
-        record = {**write_checkpoint(self.directory, state), "schema": SESSION_SCHEMA,
-                  "binding_sha256": self.digest, "reason": reason, "steps": self.steps,
-                  "next_epoch": self.next_epoch, "next_batch": self.next_batch,
-                  "flight_qualification_granted": False}
+        state = cpu_snapshot(
+            {
+                "schema": SESSION_SCHEMA,
+                "binding": self.binding,
+                "model": dict(model.state_dict()),
+                "optimizer": optimizer.state_dict(),
+                "rng_cpu": torch.get_rng_state(),
+                "rng_cuda": torch.cuda.get_rng_state_all()
+                if next(model.parameters()).is_cuda
+                else [],
+                "initialization": model.initialization_record,
+                "next_epoch": self.next_epoch,
+                "next_batch": self.next_batch,
+                "steps": self.steps,
+                "best_score": self.best_score,
+                "best_state": self.best_state,
+                "stale_epochs": self.stale_epochs,
+                "history": self.history,
+            }
+        )
+        record = {
+            **write_checkpoint(self.directory, state),
+            "schema": SESSION_SCHEMA,
+            "binding_sha256": self.digest,
+            "reason": reason,
+            "steps": self.steps,
+            "next_epoch": self.next_epoch,
+            "next_batch": self.next_batch,
+            "flight_qualification_granted": False,
+        }
         publish_runtime_json(self.directory / "latest.json", record)
         self.last_record = record
         return record

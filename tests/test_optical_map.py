@@ -5,7 +5,7 @@ import hashlib
 import numpy as np
 import pytest
 
-from dronedream_agent_core.local_map_alignment import MapAlignmentLimits, MapSurfaceIndex
+from dronedream_agent_core.map_alignment import MapAlignmentLimits, MapSurfaceIndex
 from dronedream_agent_core.optical_map import compile_optical_map
 
 
@@ -30,7 +30,9 @@ def test_total_mesh_budget_is_checked_before_list_expansion(tmp_path, monkeypatc
     monkeypatch.setattr(optical, "_obj_triangles", lambda *_: (Triangles(), True))
     (tmp_path / "mesh.obj").write_bytes(cube())
     maximum_instances = optical.MAX_INDEX_MESH_TRIANGLES // 8192
-    path, digest = world(tmp_path, visual('<mesh><uri>mesh.obj</uri></mesh>') * (maximum_instances + 1))
+    path, digest = world(
+        tmp_path, visual("<mesh><uri>mesh.obj</uri></mesh>") * (maximum_instances + 1)
+    )
     with pytest.raises(ValueError, match="MESH_TRIANGLE_BUDGET_EXCEEDED"):
         compile_optical_map(path, expected_world_sha256=digest)
     assert len(expanded) == maximum_instances
@@ -39,8 +41,8 @@ def test_total_mesh_budget_is_checked_before_list_expansion(tmp_path, monkeypatc
 def test_small_translated_face_keeps_its_orientation():
     from dronedream_agent_core.optical_map import _obj_triangles
 
-    points = [(400., 400., 5.), (400.00001, 400., 5.), (400., 400.00001, 5.)]
-    raw = ('\n'.join('v ' + ' '.join(map(str, p)) for p in points) + '\nf 1 2 3\n').encode()
+    points = [(400.0, 400.0, 5.0), (400.00001, 400.0, 5.0), (400.0, 400.00001, 5.0)]
+    raw = ("\n".join("v " + " ".join(map(str, p)) for p in points) + "\nf 1 2 3\n").encode()
     triangles, closed = _obj_triangles(raw, np.ones(3))
     assert not closed
     assert np.allclose(triangles[0], points, atol=1e-12, rtol=0)
@@ -51,9 +53,13 @@ def test_small_translated_face_keeps_its_orientation():
 # 输出：无。
 def test_deep_model_nesting_is_bounded(tmp_path):
     path = tmp_path / "nested.sdf"
-    path.write_text('<sdf><world name="w">' +
-                    '<model name="m"><static>true</static>' * 34 +
-                    '</model>' * 34 + '</world></sdf>', encoding="utf-8")
+    path.write_text(
+        '<sdf><world name="w">'
+        + '<model name="m"><static>true</static>' * 34
+        + "</model>" * 34
+        + "</world></sdf>",
+        encoding="utf-8",
+    )
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     with pytest.raises(ValueError, match="MODEL_DEPTH_EXCEEDED"):
         compile_optical_map(path, expected_world_sha256=digest)
@@ -76,8 +82,10 @@ def world(tmp_path, visual, extra="", pose="0 0 0 0 0 0"):
 # 输入：shape：实际几何；pose：局部姿态；alpha：透明度。
 # 输出：测试视觉 XML。
 def visual(shape, pose="0 0 0 0 0 0", alpha=0):
-    return (f'<visual name="v"><pose>{pose}</pose><transparency>{alpha}</transparency>'
-            f'<geometry>{shape}</geometry></visual>')
+    return (
+        f'<visual name="v"><pose>{pose}</pose><transparency>{alpha}</transparency>'
+        f"<geometry>{shape}</geometry></visual>"
+    )
 
 
 # 功能：生成十二个有向三角形组成的闭合盒网格，用于验证真实网格求交。
@@ -154,7 +162,7 @@ def test_visual_sphere_not_collision_envelope(tmp_path):
         tmp_path,
         visual("<sphere><radius>1</radius></sphere>", "4 0 0 0 0 0"),
         '<collision name="c"><pose>4 0 0 0 0 0</pose><geometry>'
-        '<sphere><radius>2</radius></sphere></geometry></collision>',
+        "<sphere><radius>2</radius></sphere></geometry></collision>",
     )
     index, primitives, receipt = compile_optical_map(path, expected_world_sha256=digest)
     assert len(primitives) == 1 and primitives[0]["radius_m"] == 1

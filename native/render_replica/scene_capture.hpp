@@ -1,7 +1,7 @@
 #pragma once
 
 #include "replica_contract.hpp"
-#include "model_sdf_state.hpp"
+#include "sdf_state.hpp"
 #include <array>
 #include <condition_variable>
 #include <exception>

@@ -30,7 +30,7 @@ fails visibly. Native errors are not swallowed by a fallback.
 Windows builds explicitly use UTF-8 source decoding, independent of the host
 code page. Verify both `CONTRACT` and `DEPTH_CONTRACT` and the loaded binary hash;
 optional setuptools compilation can exit successfully without producing a binary.
-`test_native_depth_projection.py` compares both implementations on Linux and
+`test_projection_parity.py` compares both implementations on Linux and
 Windows, malformed direct calls and concurrent independent calls.
 
 Do **not** enable fast-math, fused multiply-add contraction, approximate voxel
@@ -60,14 +60,14 @@ does not change the user's EXE, WSL service or product model package.
 
 ## Verification
 
-- `tests/test_native_metric_scan.py`: randomized exact-value/order comparison,
+- `tests/test_metric_scan.py`: randomized exact-value/order comparison,
   float-neighbor voxel boundaries, long rays, malformed inputs, bounded work and
   concurrent call isolation. This suite skips explicitly when no extension exists.
-- `tests/test_metric_scan_loader.py`: absent versus incompatible installation and
+- `tests/test_scan_loader.py`: absent versus incompatible installation and
   nested-dependency failures, also runnable without a native compiler.
 - Existing scan, voxel, free-commit, perception and navigation tests verify
   transaction isolation and original source-time rejection.
-- `scripts/benchmark_metric_fusion.py`: full synthetic fusion comparison at
+- `scripts/benchmark_fusion.py`: full synthetic fusion comparison at
   3, 10 and 25 meters, including repeated navigation snapshots and exact per-frame
   evidence digests. This is not a flight performance guarantee or training data.
 - Native PX4/Gazebo diagnostics must retain rejected/failed runs and ground

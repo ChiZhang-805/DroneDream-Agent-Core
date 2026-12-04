@@ -4,7 +4,7 @@ import hashlib
 import json
 
 import pytest
-from test_deferred_student_collection import Lifecycle
+from test_deferred_collection import Lifecycle
 from test_mission_groups import split_fixture
 
 from dronedream_agent_core.hashing import sha256_json

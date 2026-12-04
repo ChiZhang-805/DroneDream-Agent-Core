@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -8,13 +9,90 @@ from dronedream_agent_core.contracts import (
     MapCatalog,
     MapEdge,
     MapNode,
+    MissionAssetPairQualificationBinding,
     Vector3,
     VehicleAsset,
 )
 from dronedream_agent_core.navigation_readiness import (
     assess_navigation_readiness,
     enforce_environment_readiness,
+    static_gazebo_world_sha256,
 )
+
+
+def test_static_review_binds_actual_world_bytes(tmp_path):
+    path = tmp_path / "world.sdf"
+    raw = (
+        b'<sdf><world name="example"><model name="ground"><static>true</static></model></wor'
+        b'ld></sdf>'
+    )
+    path.write_bytes(raw)
+    assert static_gazebo_world_sha256(path) == hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "<model><static>false</static></model>",
+        "<model/>",
+        "<actor/>",
+        "<include/>",
+        "<plugin/>",
+        "<population/>",
+        "<state/>",
+    ],
+)
+def test_nonstatic_contents_keep_full_readiness_review(tmp_path, extra):
+    path = tmp_path / "world.sdf"
+    path.write_text(f"<sdf><world><model><static>1</static></model>{extra}</world></sdf>")
+    assert static_gazebo_world_sha256(path) is None
+
+
+@pytest.mark.parametrize(
+    ("simulator", "vehicle_id", "expected"),
+    [
+        ("gazebo-harmonic", "vehicle", True),
+        ("gazebo-harmonic", "other-vehicle", False),
+        ("field", "vehicle", False),
+    ],
+)
+def test_store_receipt_applies_to_exact_static_simulation_only(
+    tmp_path, simulator, vehicle_id, expected
+):
+    graph, catalog = _graph_and_catalog()
+    semantic = tmp_path / "semantic.json"
+    semantic.write_text(
+        json.dumps(
+            {
+                "runtime_bindings": {"simulator": simulator},
+                "collision_primitives": [{"name": "wall"}],
+            }
+        )
+    )
+    binding = MissionAssetPairQualificationBinding(
+        qualification_id="asset-qualification-" + "a" * 24,
+        receipt_sha256="b" * 64,
+        runtime_evidence_sha256="c" * 64,
+        map_asset_id=graph.asset_id,
+        vehicle_asset_id=vehicle_id,
+        map_source_content_sha256="d" * 64,
+        map_qualified_content_sha256="e" * 64,
+        vehicle_source_content_sha256="f" * 64,
+        vehicle_qualified_content_sha256="a" * 64,
+        environment_versions={
+            "gazebo_sim": "8.15.0",
+            "px4_commit": "b" * 40,
+            "runtime_manifest_sha256": "c" * 64,
+        },
+        qualified_at="2026-01-01T00:00:00Z",
+    )
+    report = assess_navigation_readiness(
+        graph, catalog, semantic, _vehicle(["imu"]), verified_simulation_pair=binding
+    )
+    assert report.qualified_static_simulation_ready is expected
+    assert not report.known_dynamic_map_autonomy_ready
+    assert not report.arbitrary_indoor_autonomy_ready
+    assert not report.onboard_obstacle_perception_ready
 
 
 # 功能：
@@ -28,19 +106,36 @@ from dronedream_agent_core.navigation_readiness import (
 def test_non_boolean_metadata_never_grants_runtime_capabilities(tmp_path, claim):
     graph, catalog = _graph_and_catalog()
     semantic = tmp_path / "semantic.json"
-    semantic.write_text(json.dumps({
-        "collision_primitives": [{"name": "wall"}],
-        "navigation_layers": {"occupancy_ready": claim, "esdf_ready": claim},
-        "dynamic_obstacle_tracking": {"runtime_verified": claim},
-        "perception_runtime": {key: claim for key in (
-            "localization_runtime_verified", "obstacle_perception_runtime_verified",
-            "metric_fusion_runtime_verified", "stale_stream_watchdog_verified",
-            "dynamic_tracking_runtime_verified")},
-        "execution": {key: claim for key in ("simulation_execution_ready",
-            "gazebo_runtime_verified", "px4_mission_smoke_verified")},
-    }))
-    report = assess_navigation_readiness(graph, catalog, semantic,
-                                        _vehicle(["stereo-vio", "3d-lidar"]))
+    semantic.write_text(
+        json.dumps(
+            {
+                "collision_primitives": [{"name": "wall"}],
+                "navigation_layers": {"occupancy_ready": claim, "esdf_ready": claim},
+                "dynamic_obstacle_tracking": {"runtime_verified": claim},
+                "perception_runtime": {
+                    key: claim
+                    for key in (
+                        "localization_runtime_verified",
+                        "obstacle_perception_runtime_verified",
+                        "metric_fusion_runtime_verified",
+                        "stale_stream_watchdog_verified",
+                        "dynamic_tracking_runtime_verified",
+                    )
+                },
+                "execution": {
+                    key: claim
+                    for key in (
+                        "simulation_execution_ready",
+                        "gazebo_runtime_verified",
+                        "px4_mission_smoke_verified",
+                    )
+                },
+            }
+        )
+    )
+    report = assess_navigation_readiness(
+        graph, catalog, semantic, _vehicle(["stereo-vio", "3d-lidar"])
+    )
     for key, value in report.model_dump().items():
         if key.endswith("_ready") and not key.startswith("static_"):
             assert value is False, key
@@ -53,14 +148,26 @@ def test_non_boolean_metadata_never_grants_runtime_capabilities(tmp_path, claim)
 #   content：无法安全解析的原始字节。
 # 输出：
 #   None：不返回业务数据。
-@pytest.mark.parametrize("content", [b"\xff", b"[" * 2000 + b"]" * 2000],
-                         ids=["invalid-utf8", "excessive-nesting"])
+@pytest.mark.parametrize(
+    "content", [b"\xff", b"[" * 2000 + b"]" * 2000], ids=["invalid-utf8", "excessive-nesting"]
+)
 def test_corrupt_semantic_metadata_produces_no_readiness(tmp_path, content):
     graph, catalog = _graph_and_catalog()
     path = tmp_path / "semantic.json"
     path.write_bytes(content)
     report = assess_navigation_readiness(graph, catalog, path, _vehicle(["3d-lidar"]))
     assert not report.static_map_planning_ready
+
+
+@pytest.mark.parametrize("sensor", ["gpu_lidar", "depth_camera", "rgbd_camera"])
+def test_declared_gazebo_sensor_still_requires_verified_perception(tmp_path, sensor):
+    graph, catalog = _graph_and_catalog()
+    path = tmp_path / "semantic.json"
+    path.write_text(json.dumps({"runtime_bindings": {"simulator": "gazebo-harmonic"}}))
+    report = assess_navigation_readiness(graph, catalog, path, _vehicle([sensor]))
+    assert "ONBOARD_OBSTACLE_PERCEPTION_MISSING" not in report.issue_codes
+    assert "ONBOARD_OBSTACLE_PERCEPTION_RUNTIME_NOT_VERIFIED" in report.issue_codes
+    assert not report.onboard_obstacle_perception_ready
 
 
 # 功能：
@@ -85,13 +192,19 @@ def test_unknown_environment_mode_cannot_bypass_gate(tmp_path):
 def test_dynamic_navigation_requires_metric_fusion_and_stale_stream_checks(tmp_path):
     graph, catalog = _graph_and_catalog()
     path = tmp_path / "semantic.json"
-    path.write_text(json.dumps({
-        "collision_primitives": [{"name": "wall"}],
-        "dynamic_obstacle_tracking": {"runtime_verified": True},
-        "perception_runtime": {"localization_runtime_verified": True,
-            "obstacle_perception_runtime_verified": True,
-            "dynamic_tracking_runtime_verified": True},
-    }))
+    path.write_text(
+        json.dumps(
+            {
+                "collision_primitives": [{"name": "wall"}],
+                "dynamic_obstacle_tracking": {"runtime_verified": True},
+                "perception_runtime": {
+                    "localization_runtime_verified": True,
+                    "obstacle_perception_runtime_verified": True,
+                    "dynamic_tracking_runtime_verified": True,
+                },
+            }
+        )
+    )
     report = assess_navigation_readiness(graph, catalog, path, _vehicle(["stereo-vio", "3d-lidar"]))
     assert report.dynamic_obstacle_tracking_ready
     assert not report.known_dynamic_map_autonomy_ready

@@ -1,4 +1,5 @@
 """Conservative dependency fingerprints and trusted bundled map understanding."""
+
 import json
 from pathlib import Path
 
@@ -16,12 +17,23 @@ def interpretation_lineage(source: dict) -> dict:
     facts = source["facts"]
     required = source["required_source_ids"]
     if source["kind"] != "map":
-        return {"asset_id": source["asset_id"], "kind": source["kind"], "global": sha256_json(facts), "items": {item: sha256_json(facts) for item in required}}
+        return {
+            "asset_id": source["asset_id"],
+            "kind": source["kind"],
+            "global": sha256_json(facts),
+            "items": {item: sha256_json(facts) for item in required},
+        }
     nodes = {node["node_id"]: node for node in facts.get("nodes", [])}
     edges = facts.get("edges", [])
     names = facts.get("named_entities", {})
-    global_facts = {key: value for key, value in facts.items() if key not in {"nodes", "edges", "named_entities"}}
-    topology = sorted((edge.get("edge_id"), edge.get("from_node"), edge.get("to_node")) for edge in edges)
+    global_facts = {
+        key: value
+        for key, value in facts.items()
+        if key not in {"nodes", "edges", "named_entities"}
+    }
+    topology = sorted(
+        (edge.get("edge_id"), edge.get("from_node"), edge.get("to_node")) for edge in edges
+    )
     # 连通性变更可能影响远端路线，不把它当作只影响两个端点的局部修改。
     global_facts["topology"] = topology
     global_facts["node_inventory"] = sorted(nodes)
@@ -31,14 +43,32 @@ def interpretation_lineage(source: dict) -> dict:
         if edge.get("from_node") in required or edge.get("to_node") in required:
             covered_nodes.update((edge.get("from_node"), edge.get("to_node")))
     # 未命名的远端楼梯或通路也可能出现在总体说明中，不能因未单独解释就忽略其变化。
-    global_facts["unscoped_nodes"] = {key: node for key, node in nodes.items() if key not in covered_nodes}
-    global_facts["unscoped_edges"] = [edge for edge in edges if edge.get("from_node") not in required and edge.get("to_node") not in required]
+    global_facts["unscoped_nodes"] = {
+        key: node for key, node in nodes.items() if key not in covered_nodes
+    }
+    global_facts["unscoped_edges"] = [
+        edge
+        for edge in edges
+        if edge.get("from_node") not in required and edge.get("to_node") not in required
+    ]
     item_hashes = {}
     for item in required:
         incident = [edge for edge in edges if item in (edge.get("from_node"), edge.get("to_node"))]
         neighbours = {edge.get(key) for edge in incident for key in ("from_node", "to_node")}
-        item_hashes[item] = sha256_json({"node": nodes.get(item), "aliases": sorted(name for name, value in names.items() if value == item), "edges": incident, "neighbours": {node: nodes.get(node) for node in sorted(neighbours)}})
-    return {"asset_id": source["asset_id"], "kind": source["kind"], "global": sha256_json(global_facts), "items": item_hashes}
+        item_hashes[item] = sha256_json(
+            {
+                "node": nodes.get(item),
+                "aliases": sorted(name for name, value in names.items() if value == item),
+                "edges": incident,
+                "neighbours": {node: nodes.get(node) for node in sorted(neighbours)},
+            }
+        )
+    return {
+        "asset_id": source["asset_id"],
+        "kind": source["kind"],
+        "global": sha256_json(global_facts),
+        "items": item_hashes,
+    }
 
 
 # 功能：
@@ -51,7 +81,11 @@ def retained_interpretation_ids(old: dict, lineage: dict) -> set[str]:
     previous = old.get("lineage", {})
     if any(previous.get(key) != lineage.get(key) for key in ("asset_id", "kind", "global")):
         return set()
-    return {key for key, value in lineage["items"].items() if previous.get("items", {}).get(key) == value}
+    return {
+        key
+        for key, value in lineage["items"].items()
+        if previous.get("items", {}).get(key) == value
+    }
 
 
 # 功能：
@@ -69,7 +103,11 @@ def bundled_interpretation(source: dict, locale: str, prompt_sha256: str) -> dic
         return None
     try:
         record = json.loads(read_plugin_file(path, limit=262144))
-        if record["source_sha256"] != sha256_json(source) or record["locale"] != locale or record["prompt_sha256"] != prompt_sha256:
+        if (
+            record["source_sha256"] != sha256_json(source)
+            or record["locale"] != locale
+            or record["prompt_sha256"] != prompt_sha256
+        ):
             return None
         if record["output_sha256"] != sha256_json(record["understanding"]):
             return None

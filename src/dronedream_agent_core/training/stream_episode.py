@@ -8,19 +8,18 @@ from pathlib import Path
 from dronedream_plugin_sdk.protocol import copy_json, encode_json
 
 from ..contracts import RuntimeLocalSafetyCommand, VehicleAsset
-from ..control_execution_evidence import ControlApplicationRecord
+from ..control_evidence import ControlApplicationRecord
 from ..hashing import sha256_json
-from ..local_policy_training import LocalPolicyObservation
 from ..plugin_files import (
     check_plain_plugin_path,
     hash_plugin_file,
     portable_plugin_path,
     read_plugin_file,
 )
+from ..policy_training import LocalPolicyObservation
 from .counterfactual_teacher import CounterfactualTeacher
 from .evidence_files import read_evidence_object
 from .flight_environment import FlightObservation
-from .grounded_teacher_context import copy_grounded_state, grounded_teacher_context
 from .mission_groups import MissionGroupEvidence, mission_group_evidence
 from .outcome_verifier import OutcomeEnvelope
 from .px4_environment import ASSET_FIELDS, Px4TrainingConfig
@@ -32,6 +31,7 @@ from .stream_capture import (
     stream_capture_from_record,
     stream_visit,
 )
+from .teacher_context import copy_grounded_state, teacher_context
 from .visual_observation import FrozenVisualEncoder
 
 
@@ -152,13 +152,14 @@ class GroundedStreamCorrections:
         if content_digest != self.sources.get(name):
             raise ValueError("STREAM_ANNOTATION_SOURCE_CHANGED")
         for filename in ("reset.json", "flight/simulation/native-terminal-lifecycle.json"):
-            if (
-                _file_hash(self.episode / filename)
-                != self.sources[filename]
-            ):
+            if _file_hash(self.episode / filename) != self.sources[filename]:
                 raise ValueError("STREAM_ANNOTATION_COLLECTION_CHANGED")
-        key = (sha256_json(observation), self.sources[name], sha256_json(self.teacher.config),
-               self.teacher.geometry_sha256)
+        key = (
+            sha256_json(observation),
+            self.sources[name],
+            sha256_json(self.teacher.config),
+            self.teacher.geometry_sha256,
+        )
         if record_context and key == self._key:
             state = copy_grounded_state(self._state)
             return state
@@ -167,7 +168,7 @@ class GroundedStreamCorrections:
         )
         if visit.observation != observation:
             raise ValueError("STREAM_ANNOTATION_OBSERVATION_CHANGED")
-        state, context = grounded_teacher_context(
+        state, context = teacher_context(
             observation,
             capture.request["snapshot"],
             capture.initial_witness,
@@ -223,8 +224,7 @@ class GroundedStreamCorrections:
         def assess(source, action):
             if not active or source != original:
                 raise ValueError("STREAM_RISK_BATCH_OBSERVATION_MISMATCH")
-            risk, receipt = self.teacher.risk(
-                source, copy_grounded_state(state), action)
+            risk, receipt = self.teacher.risk(source, copy_grounded_state(state), action)
             if receipt is not None:
                 self.receipts.append({"receipt": receipt, "receipt_sha256": sha256_json(receipt)})
             return risk
@@ -282,6 +282,7 @@ def _file_hash(path):
 @dataclass(frozen=True)
 class GroundedStreamEpisode:
     """Source-bound streaming imitation visits; deliberately no reward-transition API."""
+
     config: Px4TrainingConfig
     visits: tuple[StreamControlVisit, ...]
     oracle: GroundedStreamCorrections
@@ -336,13 +337,17 @@ class GroundedStreamEpisode:
 #   visual：上下文内可用的冻结编码器或 None。
 @contextmanager
 def _bound_visual_encoder(config, reset):
-    visual = (FrozenVisualEncoder.from_artifact(config.visual_encoder, config.visual_input_contract)
-              if config.visual_encoder else
-              FrozenVisualEncoder(config.visual_package) if config.visual_package else None)
+    visual = (
+        FrozenVisualEncoder.from_artifact(config.visual_encoder, config.visual_input_contract)
+        if config.visual_encoder
+        else FrozenVisualEncoder(config.visual_package)
+        if config.visual_package
+        else None
+    )
     try:
-        if (reset.get("visual_encoder_sha256") != (visual.sha256 if visual else None)
-                or reset.get("visual_input_contract")
-                != (visual.input_contract if visual else None)):
+        if reset.get("visual_encoder_sha256") != (visual.sha256 if visual else None) or reset.get(
+            "visual_input_contract"
+        ) != (visual.input_contract if visual else None):
             raise ValueError("STREAM_ANNOTATION_VISUAL_BINDING_CHANGED")
         yield visual
     finally:
@@ -372,8 +377,10 @@ def load_grounded_stream_episode(path: Path, teacher_config) -> GroundedStreamEp
             raise ValueError("STREAM_ANNOTATION_ASSET_CHANGED:" + name)
     vehicle_row, vehicle_hash = read_evidence_object(config.vehicle, limit=64 * 1024 * 1024)
     semantic, semantic_hash = read_evidence_object(config.semantic, limit=64 * 1024 * 1024)
-    if (vehicle_hash != config.asset_sha256["vehicle"]
-            or semantic_hash != config.asset_sha256["semantic"]):
+    if (
+        vehicle_hash != config.asset_sha256["vehicle"]
+        or semantic_hash != config.asset_sha256["semantic"]
+    ):
         raise ValueError("STREAM_ANNOTATION_ASSET_CHANGED_DURING_PARSE")
     vehicle = VehicleAsset.model_validate_json(encode_json(vehicle_row, limit=64 * 1024 * 1024))
     teacher = CounterfactualTeacher(
@@ -426,8 +433,10 @@ def load_grounded_stream_episode(path: Path, teacher_config) -> GroundedStreamEp
     # 解析结果和保存的摘要必须是同一内容，不能先解析旧文件再给替换后的文件记摘要。
     if sources["stream-capture-receipt.json"] != receipt_hash:
         raise ValueError("STREAM_ANNOTATION_COLLECTION_CHANGED")
-    for name, expected in (("reset.json", reset),
-                           ("flight/simulation/native-terminal-lifecycle.json", terminal)):
+    for name, expected in (
+        ("reset.json", reset),
+        ("flight/simulation/native-terminal-lifecycle.json", terminal),
+    ):
         parsed, digest = read_evidence_object(path / name)
         if parsed != expected or digest != sources[name]:
             raise ValueError("STREAM_ANNOTATION_COLLECTION_CHANGED")
@@ -458,8 +467,10 @@ def load_grounded_stream_episode(path: Path, teacher_config) -> GroundedStreamEp
                 row, episode=path, reset=reset, index=index
             )
             proposal_name = f"stream-proposal-{index:06d}.json"
-            if (proposal_name not in declared
-                    or sha256_json(row["capture"]) != declared[proposal_name]):
+            if (
+                proposal_name not in declared
+                or sha256_json(row["capture"]) != declared[proposal_name]
+            ):
                 raise ValueError("STREAM_ANNOTATION_PROPOSAL_MISMATCH")
             visits.append(visit)
             validate_stream_visual(capture, visual)

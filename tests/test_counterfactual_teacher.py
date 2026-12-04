@@ -3,11 +3,11 @@
 from dataclasses import replace
 
 import pytest
-from test_offline_flight_learning import UnitEnvironment
+from test_flight_learning import UnitEnvironment
 
 from dronedream_agent_core.contracts import DynamicObstacleObservation, QuaternionWxyz, Vector3
 from dronedream_agent_core.hashing import sha256_json
-from dronedream_agent_core.pilot_control_mapping import PilotControlLimits
+from dronedream_agent_core.pilot_mapping import PilotControlLimits
 from dronedream_agent_core.training.counterfactual_teacher import (
     CounterfactualConfig,
     CounterfactualState,

@@ -28,27 +28,58 @@ def test_invalid_model_titles_are_rejected(value):
 def test_title_endpoint_identity_model_boundary_and_saved_result(tmp_path, monkeypatch):
     store = AppStore(tmp_path)
     thread = store.create_thread("用户原文", "kimi-k2.6")
-    identity = VerifiedIdentity("account-test", None, None, "https://example.supabase.co/auth/v1", 2_000_000_000)
+    identity = VerifiedIdentity(
+        "account-test", None, None, "https://example.supabase.co/auth/v1", 2_000_000_000
+    )
     calls = []
     closed = []
 
     class Port:
         def call(self, **kwargs):
             calls.append(kwargs)
-            return SimpleNamespace(artifact=ConversationTitle(title="去外卖点取餐"), record=SimpleNamespace(model_dump=lambda **_: {"provider": "kimi", "model": "kimi-k2.6"}))
+            return SimpleNamespace(
+                artifact=ConversationTitle(title="去外卖点取餐"),
+                record=SimpleNamespace(
+                    model_dump=lambda **_: {"provider": "kimi", "model": "kimi-k2.6"}
+                ),
+            )
 
         def close(self):
             closed.append(True)
 
     monkeypatch.setattr(conversation_title, "StructuredModelPort", lambda *args, **kwargs: Port())
-    body = {"expected_owner_account_id": "account-test", "source_edition": "autonomy", "model_id": "kimi-k2.6", "model_grant": "ddg_" + "b" * 24, "gateway_base_url": "https://example.supabase.co/functions/v1/model-gateway", "message": "去外卖点拿餐再回办公室"}
+    body = {
+        "expected_owner_account_id": "account-test",
+        "source_edition": "autonomy",
+        "model_id": "kimi-k2.6",
+        "model_grant": "ddg_" + "b" * 24,
+        "gateway_base_url": "https://example.supabase.co/functions/v1/model-gateway",
+        "message": "去外卖点拿餐再回办公室",
+    }
     headers = {"Authorization": "Bearer " + "a" * 64, "X-DroneDream-Identity-Token": "test-session"}
-    with TestClient(create_app(store=store, token="a" * 64, identity_verifier=lambda _: identity)) as client:
+    with TestClient(
+        create_app(store=store, token="a" * 64, identity_verifier=lambda _: identity)
+    ) as client:
         url = f"/v1/threads/{thread['thread_id']}/title"
         assert client.post(url, json=body).status_code in (401, 403)
-        assert client.post(url, json={**body, "expected_owner_account_id": "other"}, headers=headers).status_code == 403
-        assert client.post(url, json={**body, "model_id": "wrong-model"}, headers=headers).status_code == 409
-        assert client.post(url, json={**body, "gateway_base_url": "https://attacker.example/v1"}, headers=headers).status_code == 409
+        assert (
+            client.post(
+                url, json={**body, "expected_owner_account_id": "other"}, headers=headers
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(url, json={**body, "model_id": "wrong-model"}, headers=headers).status_code
+            == 409
+        )
+        assert (
+            client.post(
+                url,
+                json={**body, "gateway_base_url": "https://attacker.example/v1"},
+                headers=headers,
+            ).status_code
+            == 409
+        )
         assert not calls
         result = client.post(url, json=body, headers=headers)
         assert result.status_code == 200, result.text

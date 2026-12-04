@@ -25,8 +25,10 @@ def state(**changes):
     return replace(StageState(True, True, True, False, False, False), **changes)
 
 
-@pytest.mark.parametrize("field", ["pose_fresh", "geometry_fresh", "route_verified",
-                                  "dynamic_crossing", "persistent_blockage"])
+@pytest.mark.parametrize(
+    "field",
+    ["pose_fresh", "geometry_fresh", "route_verified", "dynamic_crossing", "persistent_blockage"],
+)
 def test_missing_critical_information_is_unknown(field):
     """功能：关键未知不变成继续；输入：缺失字段；输出：补充观测建议。"""
     assert rule_decision(state(**{field: None})) == "request_observation"
@@ -38,9 +40,15 @@ def test_optional_media_does_not_stop_progress(available):
     assert rule_decision(state(optional_media_available=available)) == "follow_route"
 
 
-@pytest.mark.parametrize("change,expected", [({"dynamic_crossing": True}, "wait"),
-    ({"persistent_blockage": True}, "replan"), ({"caution_required": True}, "slow_down"),
-    ({"caution_required": None}, "slow_down")])
+@pytest.mark.parametrize(
+    "change,expected",
+    [
+        ({"dynamic_crossing": True}, "wait"),
+        ({"persistent_blockage": True}, "replan"),
+        ({"caution_required": True}, "slow_down"),
+        ({"caution_required": None}, "slow_down"),
+    ],
+)
 def test_stage_choices_preserve_mission(change, expected):
     """功能：检查等待/重规划语义；输入：明确事件；输出：阶段而非任务中止。"""
     assert rule_decision(state(**change)) == expected
@@ -67,18 +75,25 @@ def test_features_retain_unknown_mask():
 
 def test_probabilities_do_not_create_authority():
     """功能：高分不创造飞行许可；输入：不可执行最高分；输出：原分数与拒绝原因。"""
-    probabilities = dict.fromkeys(ACTIONS, .01)
-    probabilities["follow_route"] = .96
+    probabilities = dict.fromkeys(ACTIONS, 0.01)
+    probabilities["follow_route"] = 0.96
     suggestion = shadow_suggestion(probabilities, ("wait",))
     assert suggestion["reason"] == "top-choice-inadmissible"
-    assert suggestion["probabilities"]["wait"] == .01
+    assert suggestion["probabilities"]["wait"] == 0.01
     assert suggestion["execution_authority"] is False
     assert shadow_suggestion(probabilities)["reason"] == "independent-admissibility-unavailable"
 
 
-@pytest.mark.parametrize("values", [dict.fromkeys(ACTIONS, .1), {"follow_route": 1.},
-    dict.fromkeys(ACTIONS, float("nan")), dict.fromkeys(ACTIONS, True),
-    {**dict.fromkeys(ACTIONS, .2), "unexpected": 0.}])
+@pytest.mark.parametrize(
+    "values",
+    [
+        dict.fromkeys(ACTIONS, 0.1),
+        {"follow_route": 1.0},
+        dict.fromkeys(ACTIONS, float("nan")),
+        dict.fromkeys(ACTIONS, True),
+        {**dict.fromkeys(ACTIONS, 0.2), "unexpected": 0.0},
+    ],
+)
 def test_invalid_distributions_are_rejected(values):
     """功能：坏概率不降级成规则成功；输入：非法分布；输出：错误。"""
     with pytest.raises(ValueError):
@@ -107,7 +122,7 @@ def test_group_split_deterministic():
 # 输入：无。
 # 输出：模块实例。
 def script():
-    path = Path(__file__).parents[1] / "scripts" / "evaluate_stage_decisions.py"
+    path = Path(__file__).parents[1] / "scripts" / "evaluate_stages.py"
     spec = importlib.util.spec_from_file_location("decision_evaluator", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -126,14 +141,24 @@ def test_synthetic_cases_are_not_formal_training_or_cross_split_pairs():
 
 def test_unlabeled_replay_never_gets_accuracy():
     """功能：无标签只报覆盖/延迟；输入：真实未标注回放；输出：准确率为空。"""
-    assert script().metrics([{"latency_ms": 1., "choice": "wait", "reference": None}])["contract_accuracy"] is None
+    assert (
+        script().metrics([{"latency_ms": 1.0, "choice": "wait", "reference": None}])[
+            "contract_accuracy"
+        ]
+        is None
+    )
 
 
 def test_replay_does_not_treat_empty_obstacles_as_clear_route():
     """功能：缺少检测证据不等同于无障碍；输入：空列表；输出：未知危险与路线。"""
-    item = {"observation": {"observed_at_unix_ms": 1000, "dynamic_obstacles": [],
-                             "stream_healthy": False},
-            "command": {"generated_at_unix_ms": 1100}}
+    item = {
+        "observation": {
+            "observed_at_unix_ms": 1000,
+            "dynamic_obstacles": [],
+            "stream_healthy": False,
+        },
+        "command": {"generated_at_unix_ms": 1100},
+    }
     parsed = script().replay_state(item)
     assert parsed.pose_fresh is None and parsed.route_verified is None
     assert parsed.dynamic_crossing is None
@@ -150,7 +175,13 @@ def test_existing_evidence_not_overwritten(tmp_path):
 
 def test_absent_command_is_retained_as_unknown_not_deleted():
     """功能：无命令周期仍可回放；输入：真实空命令形态；输出：保留未知。"""
-    result = script().replay_state({"command": None, "observation": None,
-        "realtime_feature_snapshot": None, "recorded_at_unix_ms": 1000})
+    result = script().replay_state(
+        {
+            "command": None,
+            "observation": None,
+            "realtime_feature_snapshot": None,
+            "recorded_at_unix_ms": 1000,
+        }
+    )
     assert result.pose_fresh is None and result.geometry_fresh is None
     assert result.speed_mps is None

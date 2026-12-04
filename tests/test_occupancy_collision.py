@@ -5,14 +5,14 @@ import random
 import pytest
 
 from dronedream_agent_core.contracts import RangeRayObservation, Vector3
-from dronedream_agent_core.local_world_model import MetricVoxelMap
 from dronedream_agent_core.occupancy_collision import (
     bounded_occupied_cell_boxes,
     box_fully_inside,
     fully_contained_box_mask,
     merged_occupied_cell_boxes,
 )
-from scripts.runtime_depth_safety_worker import _remove_known_static_perception_duplicates
+from dronedream_agent_core.world_model import MetricVoxelMap
+from scripts.perception import _remove_known_static_perception_duplicates
 
 
 # 功能：
@@ -22,8 +22,17 @@ from scripts.runtime_depth_safety_worker import _remove_known_static_perception_
 # 输出：
 #   result：盒几何字典。
 def box(**changes):
-    result = {"shape": "box", "center_x": 0., "center_y": 0., "center_z": 0.,
-            "size_x": 1., "size_y": 1., "size_z": 1., "yaw_rad": 0., **changes}
+    result = {
+        "shape": "box",
+        "center_x": 0.0,
+        "center_y": 0.0,
+        "center_z": 0.0,
+        "size_x": 1.0,
+        "size_y": 1.0,
+        "size_z": 1.0,
+        "yaw_rad": 0.0,
+        **changes,
+    }
     return result
 
 
@@ -56,7 +65,7 @@ def union(boxes):
 # 输出：
 #   None：不返回业务数据。
 def test_full_containment_removes_only_a_redundant_collision_volume():
-    enclosing = box(size_x=3., size_y=3., size_z=3.)
+    enclosing = box(size_x=3.0, size_y=3.0, size_z=3.0)
     contained, protruding = box(), box(center_x=1.1)
     result, count = _remove_known_static_perception_duplicates([contained, protruding], [enclosing])
     assert result == [protruding]
@@ -163,16 +172,28 @@ def test_static_duplicate_clearance_must_be_finite_nonnegative(covered_clearance
 #   changes：覆盖单位盒的边界或非法字段。
 # 输出：
 #   None：不返回业务数据。
-@pytest.mark.parametrize("changes", [
-    {"center_x": .51}, {"center_y": .51}, {"center_z": .51},
-    {"size_x": 2.01}, {"size_y": 2.01}, {"size_z": 2.01},
-    {"center_x": .5},  # Boundary is retained, not removed using a positive tolerance.
-    {"shape": "sphere"}, {"roll_rad": 1e-12}, {"pitch_rad": .3},
-    {"yaw_rad": float("nan")}, {"center_x": float("inf")},
-    {"size_y": -1.}, {"size_z": 0.}, {"size_x": None},
-])
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"center_x": 0.51},
+        {"center_y": 0.51},
+        {"center_z": 0.51},
+        {"size_x": 2.01},
+        {"size_y": 2.01},
+        {"size_z": 2.01},
+        {"center_x": 0.5},  # Boundary is retained, not removed using a positive tolerance.
+        {"shape": "sphere"},
+        {"roll_rad": 1e-12},
+        {"pitch_rad": 0.3},
+        {"yaw_rad": float("nan")},
+        {"center_x": float("inf")},
+        {"size_y": -1.0},
+        {"size_z": 0.0},
+        {"size_x": None},
+    ],
+)
 def test_overlap_touching_and_unsupported_shapes_do_not_prove_containment(changes):
-    assert not box_fully_inside(box(**changes), box(size_x=2., size_y=2., size_z=2.))
+    assert not box_fully_inside(box(**changes), box(size_x=2.0, size_y=2.0, size_z=2.0))
 
 
 # 功能：
@@ -181,13 +202,14 @@ def test_overlap_touching_and_unsupported_shapes_do_not_prove_containment(change
 #   yaw：内外盒共同的偏航角，单位弧度。
 # 输出：
 #   None：不返回业务数据。
-@pytest.mark.parametrize("yaw", [0., .17, math.pi / 4, math.pi / 2, -2.3])
+@pytest.mark.parametrize("yaw", [0.0, 0.17, math.pi / 4, math.pi / 2, -2.3])
 def test_containment_is_in_enclosing_box_axes(yaw):
-    outer = box(size_x=3., size_y=.5, size_z=1., yaw_rad=yaw)
-    inner = box(size_x=2., size_y=.2, size_z=.5, yaw_rad=yaw)
+    outer = box(size_x=3.0, size_y=0.5, size_z=1.0, yaw_rad=yaw)
+    inner = box(size_x=2.0, size_y=0.2, size_z=0.5, yaw_rad=yaw)
     assert box_fully_inside(inner, outer)
-    assert not box_fully_inside({**inner, "center_x": -.4 * math.sin(yaw),
-                                 "center_y": .4 * math.cos(yaw)}, outer)
+    assert not box_fully_inside(
+        {**inner, "center_x": -0.4 * math.sin(yaw), "center_y": 0.4 * math.cos(yaw)}, outer
+    )
 
 
 # 功能：
@@ -219,14 +241,20 @@ def test_batched_containment_preserves_scalar_proof_across_both_block_boundaries
     # 输出：
     #   result：本次生成的盒列表。
     def boxes(count, scale):
-        result = [box(**{f"center_{axis}": rng.uniform(-4, 4) for axis in "xyz"},
-                    **{f"size_{axis}": rng.uniform(.01, scale) for axis in "xyz"},
-                    yaw_rad=rng.uniform(-math.pi, math.pi)) for _ in range(count)]
+        result = [
+            box(
+                **{f"center_{axis}": rng.uniform(-4, 4) for axis in "xyz"},
+                **{f"size_{axis}": rng.uniform(0.01, scale) for axis in "xyz"},
+                yaw_rad=rng.uniform(-math.pi, math.pi),
+            )
+            for _ in range(count)
+        ]
         return result
 
     inner, outer = boxes(111, 2), boxes(143, 8)
-    expected = [any(box_fully_inside(candidate, primitive) for primitive in outer)
-                for candidate in inner]
+    expected = [
+        any(box_fully_inside(candidate, primitive) for primitive in outer) for candidate in inner
+    ]
     assert fully_contained_box_mask(inner, outer) == expected
 
 
@@ -237,12 +265,27 @@ def test_batched_containment_preserves_scalar_proof_across_both_block_boundaries
 # 输出：
 #   None：不返回业务数据。
 def test_batch_never_removes_malformed_rotated_or_touching_evidence():
-    candidates = [None, {}, box(shape="sphere"), box(center_x=.5), box(roll_rad=.001),
-                  box(size_x=float("inf")), box(yaw_rad=1e308), box()]
-    enclosing = [None, {}, box(pitch_rad=.001), box(yaw_rad=-1e308),
-                 box(size_x=2., size_y=2., size_z=2.)]
-    expected = [any(box_fully_inside(candidate, primitive) for primitive in enclosing)
-                for candidate in candidates]
+    candidates = [
+        None,
+        {},
+        box(shape="sphere"),
+        box(center_x=0.5),
+        box(roll_rad=0.001),
+        box(size_x=float("inf")),
+        box(yaw_rad=1e308),
+        box(),
+    ]
+    enclosing = [
+        None,
+        {},
+        box(pitch_rad=0.001),
+        box(yaw_rad=-1e308),
+        box(size_x=2.0, size_y=2.0, size_z=2.0),
+    ]
+    expected = [
+        any(box_fully_inside(candidate, primitive) for primitive in enclosing)
+        for candidate in candidates
+    ]
     assert fully_contained_box_mask(candidates, enclosing) == expected
     assert expected[:6] == [False] * 6
     assert expected[-1]
@@ -287,12 +330,12 @@ def test_broad_phase_does_not_reparse_every_irrelevant_pair(monkeypatch):
 
     monkeypatch.setattr(module, "_box_row", row)
     monkeypatch.setattr(module, "box_fully_inside", proof)
-    candidates, enclosing = [box()] * 96, [box(center_x=20.)] * 256
+    candidates, enclosing = [box()] * 96, [box(center_x=20.0)] * 256
     assert fully_contained_box_mask(candidates, enclosing) == [False] * 96
     assert len(rows) == 96 + 256  # Not 96 * 256 * 2 scalar row validations.
     assert proofs == []
     # A prospective removal still has to pass the guarded scalar authority.
-    assert fully_contained_box_mask([box()], [box(size_x=2., size_y=2., size_z=2.)]) == [True]
+    assert fully_contained_box_mask([box()], [box(size_x=2.0, size_y=2.0, size_z=2.0)]) == [True]
     assert len(proofs) == 1
 
 
@@ -310,7 +353,9 @@ def test_solid_volume_merges_exactly_and_holes_never_fill():
     assert union(merged) == set(full)
     assert sum(len(cells(item)) for item in merged) == len(full)  # No overlapping output.
     assert merged_occupied_cell_boxes([(0, 0, 0), (1, 1, 1)]) == [
-        (0, 0, 0, 1, 1, 1), (1, 1, 1, 2, 2, 2)]
+        (0, 0, 0, 1, 1, 1),
+        (1, 1, 1, 2, 2, 2),
+    ]
 
 
 # 功能：
@@ -328,7 +373,7 @@ def test_random_sparse_cells_keep_exact_union_order_and_bounded_conservative_cov
     assert merged_occupied_cell_boxes(source + source[:10]) == expected
     assert union(expected) == set(source)
     for limit in (1, 2, 5, 96):
-        bounded = bounded_occupied_cell_boxes(source, center_in_cells=(.3, -.5, .9), limit=limit)
+        bounded = bounded_occupied_cell_boxes(source, center_in_cells=(0.3, -0.5, 0.9), limit=limit)
         assert len(bounded) <= limit
         assert set(source) <= union([bounds for bounds, _ in bounded])
         assert sum(coarse for _, coarse in bounded) <= 1
@@ -347,7 +392,7 @@ def test_random_sparse_cells_keep_exact_union_order_and_bounded_conservative_cov
 @pytest.mark.parametrize("limit", [0, -1, True, 1.5, float("nan")])
 def test_invalid_output_limit_is_rejected(limit):
     with pytest.raises(ValueError, match="limit"):
-        bounded_occupied_cell_boxes([], center_in_cells=(0., 0., 0.), limit=limit)
+        bounded_occupied_cell_boxes([], center_in_cells=(0.0, 0.0, 0.0), limit=limit)
 
 
 # 功能：
@@ -357,9 +402,9 @@ def test_invalid_output_limit_is_rejected(limit):
 # 输出：
 #   None：不返回业务数据。
 def test_empty_occupancy_has_no_invented_boxes():
-    assert bounded_occupied_cell_boxes([], center_in_cells=(0., 0., 0.), limit=1) == []
+    assert bounded_occupied_cell_boxes([], center_in_cells=(0.0, 0.0, 0.0), limit=1) == []
     with pytest.raises(ValueError, match="center"):
-        bounded_occupied_cell_boxes([], center_in_cells=(float("nan"), 0., 0.), limit=1)
+        bounded_occupied_cell_boxes([], center_in_cells=(float("nan"), 0.0, 0.0), limit=1)
 
 
 # 功能：
@@ -370,11 +415,18 @@ def test_empty_occupancy_has_no_invented_boxes():
 #   stamp：合成观测单调时刻。
 # 输出：
 #   None：不返回业务数据。
-def add_hit(world, point, *, stamp=10.):
+def add_hit(world, point, *, stamp=10.0):
     # Zero-length hit is legitimate evidence of the occupied source cell. It
     # avoids clearing earlier cells in this synthetic geometry contract test.
-    world.integrate_ray(RangeRayObservation(origin_m=point, endpoint_m=point, hit=True,
-                                           confidence=.99, observed_at_monotonic_seconds=stamp))
+    world.integrate_ray(
+        RangeRayObservation(
+            origin_m=point,
+            endpoint_m=point,
+            hit=True,
+            confidence=0.99,
+            observed_at_monotonic_seconds=stamp,
+        )
+    )
 
 
 # 功能：
@@ -384,22 +436,33 @@ def add_hit(world, point, *, stamp=10.):
 # 输出：
 #   None：不返回业务数据。
 def test_world_collision_budget_does_not_discard_farther_occupied_cells():
-    world = MetricVoxelMap(resolution_m=.25, minimum_bound_m=Vector3(x=-5., y=-2., z=-1.),
-                           maximum_bound_m=Vector3(x=5., y=2., z=2.))
-    points = [Vector3(x=x, y=.1, z=.5) for x in (-3.8, -1.8, .2, 2.2, 4.2)]
+    world = MetricVoxelMap(
+        resolution_m=0.25,
+        minimum_bound_m=Vector3(x=-5.0, y=-2.0, z=-1.0),
+        maximum_bound_m=Vector3(x=5.0, y=2.0, z=2.0),
+    )
+    points = [Vector3(x=x, y=0.1, z=0.5) for x in (-3.8, -1.8, 0.2, 2.2, 4.2)]
     for point in points:
         add_hit(world, point)
-    result = world.local_occupied_box_primitives(center_m=Vector3(x=0., y=0., z=0.),
-        radius_m=6., now_monotonic_seconds=10.1, limit=2)
+    result = world.local_occupied_box_primitives(
+        center_m=Vector3(x=0.0, y=0.0, z=0.0), radius_m=6.0, now_monotonic_seconds=10.1, limit=2
+    )
     assert len(result) == 2
     assert any(item["name"].startswith("perception-coarsened-overflow-") for item in result)
     for point in points:
         cell_center = world.center_for(world.key_for(point))
         for signs in itertools.product((-1, 1), repeat=3):
-            corner = [getattr(cell_center, axis) + sign * .125
-                      for axis, sign in zip("xyz", signs, strict=True)]
-            assert any(all(abs(corner[i] - item[f"center_{axis}"]) <= item[f"size_{axis}"] / 2
-                           for i, axis in enumerate("xyz")) for item in result)
+            corner = [
+                getattr(cell_center, axis) + sign * 0.125
+                for axis, sign in zip("xyz", signs, strict=True)
+            ]
+            assert any(
+                all(
+                    abs(corner[i] - item[f"center_{axis}"]) <= item[f"size_{axis}"] / 2
+                    for i, axis in enumerate("xyz")
+                )
+                for item in result
+            )
 
 
 # 功能：
@@ -409,11 +472,15 @@ def test_world_collision_budget_does_not_discard_farther_occupied_cells():
 # 输出：
 #   None：不返回业务数据。
 def test_cell_face_intersection_is_not_missed_by_center_radius_filter():
-    world = MetricVoxelMap(resolution_m=1., minimum_bound_m=Vector3(x=0., y=0., z=0.),
-                           maximum_bound_m=Vector3(x=5., y=5., z=5.))
+    world = MetricVoxelMap(
+        resolution_m=1.0,
+        minimum_bound_m=Vector3(x=0.0, y=0.0, z=0.0),
+        maximum_bound_m=Vector3(x=5.0, y=5.0, z=5.0),
+    )
     add_hit(world, Vector3(x=2.5, y=2.5, z=2.5))
-    result = world.local_occupied_box_primitives(center_m=Vector3(x=1., y=2.5, z=2.5),
-        radius_m=1., now_monotonic_seconds=10.1)
+    result = world.local_occupied_box_primitives(
+        center_m=Vector3(x=1.0, y=2.5, z=2.5), radius_m=1.0, now_monotonic_seconds=10.1
+    )
     assert len(result) == 1  # Cell center is 1.5 m away; its near face is 1 m away.
 
 
@@ -424,14 +491,29 @@ def test_cell_face_intersection_is_not_missed_by_center_radius_filter():
 #   value：对应的非法参数值。
 # 输出：
 #   None：不返回业务数据。
-@pytest.mark.parametrize("field,value", [("radius_m", float("nan")),
-    ("maximum_age_seconds", float("inf")), ("now_monotonic_seconds", -1.),
-    ("now_monotonic_seconds", float("nan")), ("limit", True)])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("radius_m", float("nan")),
+        ("maximum_age_seconds", float("inf")),
+        ("now_monotonic_seconds", -1.0),
+        ("now_monotonic_seconds", float("nan")),
+        ("limit", True),
+    ],
+)
 def test_world_query_rejects_invalid_numeric_contract(field, value):
-    world = MetricVoxelMap(resolution_m=1., minimum_bound_m=Vector3(x=0., y=0., z=0.),
-                           maximum_bound_m=Vector3(x=5., y=5., z=5.))
-    kwargs = dict(center_m=Vector3(x=1., y=1., z=1.), radius_m=2.,
-                  now_monotonic_seconds=10., maximum_age_seconds=.5, limit=96)
+    world = MetricVoxelMap(
+        resolution_m=1.0,
+        minimum_bound_m=Vector3(x=0.0, y=0.0, z=0.0),
+        maximum_bound_m=Vector3(x=5.0, y=5.0, z=5.0),
+    )
+    kwargs = dict(
+        center_m=Vector3(x=1.0, y=1.0, z=1.0),
+        radius_m=2.0,
+        now_monotonic_seconds=10.0,
+        maximum_age_seconds=0.5,
+        limit=96,
+    )
     kwargs[field] = value
     with pytest.raises(ValueError):
         world.local_occupied_box_primitives(**kwargs)

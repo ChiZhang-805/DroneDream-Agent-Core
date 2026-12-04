@@ -14,7 +14,7 @@ from dronedream_agent_core.assets import read_map_semantic_object
 from dronedream_agent_core.plugin_files import read_plugin_file
 from dronedream_agent_core.xml_values import parse_xml
 
-from .asset_runtime_resolver import _declared_file, resolve_versioned_map
+from .asset_resolver import _declared_file, resolve_versioned_map
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,7 @@ find_package(rclcpp_lifecycle REQUIRED)
 
 # 插件只暴露策略契约；实际安全事件由独立生命周期主机交回固定内核。
 add_library(dronedream_runtime_plugins SHARED
-  src/safe_hold_capability.cpp
+  src/safe_hold.cpp
 )
 target_compile_features(dronedream_runtime_plugins PUBLIC cxx_std_17)
 target_include_directories(dronedream_runtime_plugins PUBLIC

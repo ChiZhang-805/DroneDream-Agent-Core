@@ -16,21 +16,21 @@ from pathlib import Path, PurePosixPath
 from dronedream_plugin_sdk.protocol import decode_json
 
 from ..contracts import RuntimeLocalSafetyCommand
-from ..control_execution_evidence import ControlApplicationRecord
-from ..control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..control_evidence import ControlApplicationRecord
+from ..expert_routing import requested_navigation_expert
+from ..feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
 from ..hashing import sha256_json
-from ..local_expert_harness import requested_navigation_expert
-from ..local_policy_port import compile_local_policy_features
-from ..local_policy_training import LocalPolicyObservation, LocalPolicyTrainingSample
-from ..pilot_control_mapping import PilotControlLimits
+from ..heading_input import current_precision_heading_input
+from ..pilot_mapping import PilotControlLimits
 from ..plugin_files import (
     check_plain_plugin_path,
     hash_plugin_file,
     portable_plugin_path,
     read_plugin_file,
 )
-from ..precision_heading_input import current_precision_heading_input
-from ..simulation_teacher_contract import SIMULATION_TEACHER_CONTRACT_SHA256
+from ..policy_port import compile_local_policy_features
+from ..policy_training import LocalPolicyObservation, LocalPolicyTrainingSample
+from ..teacher_contract import SIMULATION_TEACHER_CONTRACT_SHA256
 from .evidence_files import (
     MAX_TRAINING_DATASET_BYTES,
     MAX_TRAINING_ROWS,
@@ -181,14 +181,18 @@ def _visual(root: Path, snapshot: dict, *, required: bool) -> str | None:
 # 输出：
 #   corpus：已执行样本、无标签历史、空间组、来源回执和计数。
 def collect_demonstrations(
-    roots: list[Path], *, require_visual: bool = True, allow_nonvisual_history: bool = False,
+    roots: list[Path],
+    *,
+    require_visual: bool = True,
+    allow_nonvisual_history: bool = False,
     include_heading_sources: bool = False,
 ) -> DemonstrationCorpus:
     if type(roots) not in (list, tuple) or not 1 <= len(roots) <= 128:
         raise ValueError("DEMONSTRATION_ROOTS_INVALID")
-    if any(type(flag) is not bool for flag in (
-        require_visual, allow_nonvisual_history, include_heading_sources
-    )):
+    if any(
+        type(flag) is not bool
+        for flag in (require_visual, allow_nonvisual_history, include_heading_sources)
+    ):
         raise ValueError("DEMONSTRATION_VISUAL_MODE_INVALID")
     roots = tuple(Path(directory).absolute() for directory in roots)
     samples, receipts, groups, observations = [], [], {}, []
@@ -277,14 +281,22 @@ def collect_demonstrations(
             if row.get("command") is not None:
                 command = RuntimeLocalSafetyCommand.model_validate(row["command"])
                 commands[sha256_json(command)] = command
-            elif ("command" in row and row.get("identity_accepted") is True
-                  and type(row.get("recorded_at_unix_ms")) is int
-                  and isinstance(row.get("realtime_feature_snapshot"), dict)
-                  and isinstance(row.get("navigation_goal_id"), str)):
+            elif (
+                "command" in row
+                and row.get("identity_accepted") is True
+                and type(row.get("recorded_at_unix_ms")) is int
+                and isinstance(row.get("realtime_feature_snapshot"), dict)
+                and isinstance(row.get("navigation_goal_id"), str)
+            ):
                 # 无指令历史必须在原始安全日志找到同一时刻、目标和编码内容，
                 # 不能把缺失的指令文件、任意空摘要或旧数据损坏解释成合法历史。
-                no_command_observations.add((row["recorded_at_unix_ms"], row["navigation_goal_id"],
-                                            sha256_json(row["realtime_feature_snapshot"])))
+                no_command_observations.add(
+                    (
+                        row["recorded_at_unix_ms"],
+                        row["navigation_goal_id"],
+                        sha256_json(row["realtime_feature_snapshot"]),
+                    )
+                )
         applications = {}
         previous_sequence, previous_time = 0, -1
         for row in _rows(contents["applications"]):
@@ -330,11 +342,16 @@ def collect_demonstrations(
             if history_only:
                 if not isinstance(task.get("navigation_goal_id"), str):
                     raise ValueError("DEMONSTRATION_NO_COMMAND_HISTORY_UNBOUND")
-                binding = (row["recorded_at_unix_ms"], task.get("navigation_goal_id"),
-                           sha256_json(snapshot.get("realtime_feature_snapshot")))
-                if ("evaluated_command_sha256" not in row
-                        or row["evaluated_command_sha256"] is not None
-                        or binding not in no_command_observations):
+                binding = (
+                    row["recorded_at_unix_ms"],
+                    task.get("navigation_goal_id"),
+                    sha256_json(snapshot.get("realtime_feature_snapshot")),
+                )
+                if (
+                    "evaluated_command_sha256" not in row
+                    or row["evaluated_command_sha256"] is not None
+                    or binding not in no_command_observations
+                ):
                     raise ValueError("DEMONSTRATION_NO_COMMAND_HISTORY_UNBOUND")
                 command_hash, command = None, None
             else:
@@ -356,19 +373,28 @@ def collect_demonstrations(
                 cause = command.decision.avoidance_obstacle_id if command is not None else None
                 if cause is None:
                     raise ValueError("DEMONSTRATION_DYNAMIC_RECOVERY_CAUSE_MISSING")
-                matches = [item for item in snapshot.get("dynamic_obstacles", [])
-                           if isinstance(item, dict) and item.get("obstacle_id") == cause]
-                if (len(matches) != 1 or type(matches[0].get("confidence")) not in (int, float)
-                        or not .35 <= matches[0]["confidence"] <= 1.
-                        or type(matches[0].get("observation_age_seconds")) not in (int, float)
-                        or not 0 <= matches[0]["observation_age_seconds"] <= .25):
+                matches = [
+                    item
+                    for item in snapshot.get("dynamic_obstacles", [])
+                    if isinstance(item, dict) and item.get("obstacle_id") == cause
+                ]
+                if (
+                    len(matches) != 1
+                    or type(matches[0].get("confidence")) not in (int, float)
+                    or not 0.35 <= matches[0]["confidence"] <= 1.0
+                    or type(matches[0].get("observation_age_seconds")) not in (int, float)
+                    or not 0 <= matches[0]["observation_age_seconds"] <= 0.25
+                ):
                     raise ValueError("DEMONSTRATION_DYNAMIC_RECOVERY_CAUSE_UNBOUND")
             if (
                 task.get("local_navigation_output_mode") != "normalized-body-velocity"
                 or not task.get("control_session_id")
                 or not isinstance(task.get("navigation_goal_id"), str)
                 or not task.get("navigation_goal_id")
-                or (command is not None and task.get("navigation_goal_id") != command.navigation_goal_id)
+                or (
+                    command is not None
+                    and task.get("navigation_goal_id") != command.navigation_goal_id
+                )
             ):
                 raise ValueError("DEMONSTRATION_TASK_REFERENCE_MISMATCH")
             limits = PilotControlLimits(**task["normalized_pilot_control_limits"])
@@ -381,13 +407,18 @@ def collect_demonstrations(
                 raise ValueError("DEMONSTRATION_CURRENT_DEPLOYMENT_INPUT_REQUIRED")
             temporal = batch.temporal_evidence
             previous = previous_sources.get(temporal.stream_id)
-            if (
-                temporal.sample_sha256 in seen_sources
-                or (previous is not None and (
+            if temporal.sample_sha256 in seen_sources or (
+                previous is not None
+                and (
                     temporal.observed_at_unix_ms < previous.observed_at_unix_ms
-                    or (temporal.observed_at_unix_ms == previous.observed_at_unix_ms and (
-                        temporal.history_slot_revision <= previous.history_slot_revision
-                        or temporal.reset_history != previous.reset_history))))
+                    or (
+                        temporal.observed_at_unix_ms == previous.observed_at_unix_ms
+                        and (
+                            temporal.history_slot_revision <= previous.history_slot_revision
+                            or temporal.reset_history != previous.reset_history
+                        )
+                    )
+                )
             ):
                 raise ValueError("DEMONSTRATION_SOURCE_REPLAY_OR_CLOCK_CONFLICT")
             seen_sources.add(temporal.sample_sha256)
@@ -398,7 +429,9 @@ def collect_demonstrations(
             groups[temporal.stream_id] = group
             # 相机缺帧不删除因果状态历史；只允许显式模式保留无图历史，
             # 已存在但损坏或过期的图像依然由 _visual 拒绝，不能降级掩盖。
-            visual = _visual(root, snapshot, required=require_visual and not allow_nonvisual_history)
+            visual = _visual(
+                root, snapshot, required=require_visual and not allow_nonvisual_history
+            )
             observation = LocalPolicyObservation(
                 temporal_evidence=temporal,
                 pilot_control_limits=limits,
@@ -423,8 +456,9 @@ def collect_demonstrations(
                 counts["not_executed"] += 1
                 continue
             # 新教师恢复使用真实纯速度回执；旧位置恢复或悬停仍只保留感知历史。
-            velocity_recovery = (command.decision.action == "replan"
-                                 and application.transport == "velocity-ned")
+            velocity_recovery = (
+                command.decision.action == "replan" and application.transport == "velocity-ned"
+            )
             if command.decision.action not in {"continue", "slow"} and not velocity_recovery:
                 counts["safety_override"] += 1
                 continue
@@ -436,17 +470,20 @@ def collect_demonstrations(
                 counts["executed_without_visual_label"] += 1
                 continue
             axes = [target.forward_axis, target.right_axis, target.up_axis, target.yaw_axis]
-            if (include_heading_sources
-                    and observation.navigation_expert_role in (
-                        "precision-maneuver-policy", "local-navigation-policy")):
+            if include_heading_sources and observation.navigation_expert_role in (
+                "precision-maneuver-policy",
+                "local-navigation-policy",
+            ):
                 # 额外分支只在有执行标签的计分帧推理；不要求无标签历史帧拥有偏航输入，
                 # 也不删除这些真实历史。若计分帧本身过期或缺少几何，整次构建仍失败。
                 # 原记录时刻是观测参考时间，不冒充编译完成或飞控接受时间。
                 current_precision_heading_input(snapshot, now_unix_ms=row["recorded_at_unix_ms"])
-                heading_sources.append({
-                    "snapshot": snapshot,
-                    "recorded_at_unix_ms": row["recorded_at_unix_ms"],
-                })
+                heading_sources.append(
+                    {
+                        "snapshot": snapshot,
+                        "recorded_at_unix_ms": row["recorded_at_unix_ms"],
+                    }
+                )
             samples.append(
                 LocalPolicyTrainingSample(
                     **observation.model_dump(),

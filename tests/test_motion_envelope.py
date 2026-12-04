@@ -5,7 +5,7 @@ import random
 
 import pytest
 from test_dynamic_safety import _request
-from test_runtime_local_safety import _vehicle
+from test_runtime_safety import _vehicle
 
 from dronedream_agent_core import dynamic_safety
 from dronedream_agent_core.contracts import (
@@ -13,13 +13,13 @@ from dronedream_agent_core.contracts import (
     RuntimeLocalSafetyObservation,
     Vector3,
 )
+from dronedream_agent_core.geometry_index import StaticGeometryIndex
 from dronedream_agent_core.motion_envelope import (
     interval_clearance_lower_bound,
     prediction_query_radius_m,
 )
-from dronedream_agent_core.runtime_local_safety import runtime_safety_query_radius_m
-from dronedream_agent_core.static_geometry_index import StaticGeometryIndex
-from scripts.runtime_depth_safety_worker import _primitive_bounds
+from dronedream_agent_core.runtime_safety import runtime_safety_query_radius_m
+from scripts.perception import _primitive_bounds
 
 
 def test_clearance_cones_preserve_linear_escape_and_bound_hidden_minimum():
@@ -219,54 +219,84 @@ def test_query_never_truncates_when_larger_reachable_volume_exceeds_capacity():
 
 
 def test_runtime_geometry_query_includes_retained_acceleration_during_braking():
-    measured = observation(4.).model_copy(update={
-        "current_acceleration_world_enu_mps2": Vector3(x=3., y=0., z=0.),
-    })
-    vehicle = _vehicle().model_copy(update={"max_acceleration_mps2": 3.})
-    base = runtime_safety_query_radius_m(observation=observation(4.), vehicle=vehicle,
-        required_clearance_m=.3, maximum_speed_mps=.4)
-    actual = runtime_safety_query_radius_m(observation=measured, vehicle=vehicle,
-        required_clearance_m=.3, maximum_speed_mps=.4)
-    assert actual == pytest.approx(base + 3. * .25 * 3.)
-    wall = dict(name="retained-inertia", center_x=base + 1., center_y=0., center_z=1.,
-                size_x=.1, size_y=1., size_z=2.)
+    measured = observation(4.0).model_copy(
+        update={
+            "current_acceleration_world_enu_mps2": Vector3(x=3.0, y=0.0, z=0.0),
+        }
+    )
+    vehicle = _vehicle().model_copy(update={"max_acceleration_mps2": 3.0})
+    base = runtime_safety_query_radius_m(
+        observation=observation(4.0),
+        vehicle=vehicle,
+        required_clearance_m=0.3,
+        maximum_speed_mps=0.4,
+    )
+    actual = runtime_safety_query_radius_m(
+        observation=measured, vehicle=vehicle, required_clearance_m=0.3, maximum_speed_mps=0.4
+    )
+    assert actual == pytest.approx(base + 3.0 * 0.25 * 3.0)
+    wall = dict(
+        name="retained-inertia",
+        center_x=base + 1.0,
+        center_y=0.0,
+        center_z=1.0,
+        size_x=0.1,
+        size_y=1.0,
+        size_z=2.0,
+    )
     index = StaticGeometryIndex([wall], bounds=_primitive_bounds)
-    assert not index.nearby((0., 0., 1.), radius_m=base)
-    assert index.nearby((0., 0., 1.), radius_m=actual) == [wall]
+    assert not index.nearby((0.0, 0.0, 1.0), radius_m=base)
+    assert index.nearby((0.0, 0.0, 1.0), radius_m=actual) == [wall]
 
 
-@pytest.mark.parametrize("margin", [-.1, math.nan, math.inf])
+@pytest.mark.parametrize("margin", [-0.1, math.nan, math.inf])
 def test_query_rejects_invalid_inertial_speed_margin(margin):
     with pytest.raises(ValueError, match="QUERY_ENVELOPE_INVALID"):
-        prediction_query_radius_m(current_velocity_mps=(0., 0., 0.), maximum_speed_mps=1.,
-            horizon_seconds=3., vehicle_radius_m=.2, vehicle_height_m=.3,
-            required_clearance_m=.3, acceleration_speed_margin_mps=margin)
+        prediction_query_radius_m(
+            current_velocity_mps=(0.0, 0.0, 0.0),
+            maximum_speed_mps=1.0,
+            horizon_seconds=3.0,
+            vehicle_radius_m=0.2,
+            vehicle_height_m=0.3,
+            required_clearance_m=0.3,
+            acceleration_speed_margin_mps=margin,
+        )
 
 
 def test_inertial_radius_encloses_random_coupled_jerk_limited_predictions():
     rng = random.Random(91)
     for _ in range(250):
         current, acceleration, desired = [
-            tuple(rng.uniform(-4., 4.) for _ in range(3)) for _ in range(3)]
-        request = _request().model_copy(update={
-            "current_velocity_mps": Vector3(**dict(zip("xyz", current, strict=True))),
-            "current_acceleration_mps2": Vector3(**dict(zip("xyz", acceleration, strict=True))),
-            "max_acceleration_mps2": rng.uniform(.1, 4.),
-            "max_jerk_mps3": rng.uniform(.1, 20.),
-        })
+            tuple(rng.uniform(-4.0, 4.0) for _ in range(3)) for _ in range(3)
+        ]
+        request = _request().model_copy(
+            update={
+                "current_velocity_mps": Vector3(**dict(zip("xyz", current, strict=True))),
+                "current_acceleration_mps2": Vector3(**dict(zip("xyz", acceleration, strict=True))),
+                "max_acceleration_mps2": rng.uniform(0.1, 4.0),
+                "max_jerk_mps3": rng.uniform(0.1, 20.0),
+            }
+        )
         forecast = dynamic_safety._reachable_velocity(request, desired)
         acceleration_bound = min(math.hypot(*acceleration), request.max_acceleration_mps2)
-        radius = prediction_query_radius_m(current_velocity_mps=current,
+        radius = prediction_query_radius_m(
+            current_velocity_mps=current,
             maximum_speed_mps=request.max_speed_mps,
             horizon_seconds=request.prediction_horizon_seconds,
-            vehicle_radius_m=request.vehicle_radius_m, vehicle_height_m=request.vehicle_height_m,
+            vehicle_radius_m=request.vehicle_radius_m,
+            vehicle_height_m=request.vehicle_height_m,
             required_clearance_m=request.required_clearance_m,
-            acceleration_speed_margin_mps=acceleration_bound * request.prediction_step_seconds)
+            acceleration_speed_margin_mps=acceleration_bound * request.prediction_step_seconds,
+        )
         assert math.hypot(*forecast) * request.prediction_horizon_seconds < radius
-        reached_acceleration = tuple((a - b) / request.prediction_step_seconds
-                                     for a, b in zip(forecast, current, strict=True))
-        clamped_acceleration = dynamic_safety._limit_magnitude(acceleration,
-                                                              request.max_acceleration_mps2)
+        reached_acceleration = tuple(
+            (a - b) / request.prediction_step_seconds
+            for a, b in zip(forecast, current, strict=True)
+        )
+        clamped_acceleration = dynamic_safety._limit_magnitude(
+            acceleration, request.max_acceleration_mps2
+        )
         assert math.hypot(*reached_acceleration) <= request.max_acceleration_mps2 + 1e-12
         assert math.dist(reached_acceleration, clamped_acceleration) <= (
-            request.max_jerk_mps3 * request.prediction_step_seconds + 1e-12)
+            request.max_jerk_mps3 * request.prediction_step_seconds + 1e-12
+        )

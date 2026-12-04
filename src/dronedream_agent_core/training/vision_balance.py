@@ -3,7 +3,7 @@
 import math
 from collections import Counter
 
-from dronedream_agent_core.local_vision_training import LocalVisionTrainingSample
+from dronedream_agent_core.vision_training import LocalVisionTrainingSample
 
 
 # 功能：

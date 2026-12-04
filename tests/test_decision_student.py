@@ -5,9 +5,9 @@ import json
 
 import pytest
 
-from dronedream_agent_core.decision_state_adapter import DecisionStateV2
-from dronedream_agent_core.uav_decision_student import make_student, numeric_state
-from scripts.prepare_decision_contract_smoke import synthetic_state
+from dronedream_agent_core.decision_state import DecisionStateV2
+from dronedream_agent_core.decision_student import make_student, numeric_state
+from scripts.prepare_smoke import synthetic_state
 
 
 # 功能：转换测试状态；输入：字典；输出：严格 v2 对象。

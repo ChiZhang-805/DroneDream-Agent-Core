@@ -12,7 +12,7 @@ import sys
 #   None：不返回业务数据。
 def main() -> None:
     if sys.argv[1:] == ["--attachment-pdf-worker"]:
-        from dronedream_agent_plugins._attachment_pdf_worker import main as worker_main
+        from dronedream_agent_plugins._pdf_worker import main as worker_main
 
         worker_main()
     else:

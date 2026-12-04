@@ -20,7 +20,9 @@ def windows_drive_path_to_wsl(path: str | PureWindowsPath) -> str:
     if not re.fullmatch(r"[A-Za-z]:", drive) or windows.root != "\\":
         raise ValueError("WINDOWS_PATH_CANNOT_MAP_TO_WSL")
     components = windows.parts[1:]
-    if any(part == ".." or ":" in part or any(ord(char) < 32 for char in part) for part in components):
+    if any(
+        part == ".." or ":" in part or any(ord(char) < 32 for char in part) for part in components
+    ):
         raise ValueError("WINDOWS_PATH_CANNOT_MAP_TO_WSL")
     mapped = f"/mnt/{drive[0].lower()}/" + "/".join(components)
     return mapped

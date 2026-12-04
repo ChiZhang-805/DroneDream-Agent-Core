@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
 from .decision_shadow import ACTIONS
-from .decision_state_adapter import DecisionStateV2, decision_digest, model_state
+from .decision_state import DecisionStateV2, decision_digest, model_state
 
 SPLITS = ("train", "development", "calibration", "test", "stress")
 LICENSES = {"MIT", "Apache-2.0", "CC0-1.0", "CC-BY-4.0", "proprietary-user-owned"}
@@ -80,7 +80,7 @@ def audit_records(rows: list[dict], root: Path, *, smoke: bool = False) -> dict:
     identities, group_splits, input_splits, checked_files = set(), {}, {}, {}
     episode_groups, unique_inputs = {}, set()
     map_groups = {}
-    from .decision_layout_lineage import load_layout_families
+    from .layout_lineage import load_layout_families
 
     assignments = {}
     lineage, _ = ({}, {}) if smoke else load_layout_families(root, assignments=assignments)
@@ -184,7 +184,7 @@ def audit_records(rows: list[dict], root: Path, *, smoke: bool = False) -> dict:
                     checked_files[path] = file_digest(path)
                 if checked_files[path] != ref["sha256"]:
                     raise ValueError("DECISION_OUTCOME_HASH_MISMATCH")
-            from .decision_label_evidence import verify_label_evidence
+            from .label_evidence import verify_label_evidence
 
             verify_label_evidence(row, certificate, root)
             formal += 1

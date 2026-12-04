@@ -13,21 +13,19 @@ from .collision import (
     build_localization_recovery_budget,
     build_tracking_corridor_budget,
 )
+from .control_files import read_runtime_object
 from .control_timing import (
     LOCAL_DISPATCH_RESERVE_MS,
     LOCAL_SENSOR_OBSERVATION_MAXIMUM_AGE_SECONDS,
 )
-from .perception_health_channel import PerceptionHealthReceiver
-from .runtime_control_io import read_runtime_object
+from .health_channel import PerceptionHealthReceiver
 from .sensor_diagnostics import sensor_issue_codes
 
 # Pre-arm state and localization use the same measured sensor-age budget as
 # in-flight local safety.  Keeping a separate 250 ms value here made a valid
 # 16 Hz software-rendered simulation miss the hand-off window even though the
 # runtime health contract still considered the observation current.
-NATIVE_PREFLIGHT_MAXIMUM_AGE_MS = round(
-    LOCAL_SENSOR_OBSERVATION_MAXIMUM_AGE_SECONDS * 1000
-)
+NATIVE_PREFLIGHT_MAXIMUM_AGE_MS = round(LOCAL_SENSOR_OBSERVATION_MAXIMUM_AGE_SECONDS * 1000)
 # Two independently advancing native frames over 50 ms prove that the producer,
 # fusion worker, and run-scoped transport are live before arming. Flight then
 # keeps validating every control cycle. Requiring three fusion completions in
@@ -38,15 +36,17 @@ PREFLIGHT_STABLE_WINDOW_MS = 50
 # Static geometry preparation is ground work, not an airborne takeoff phase.
 # Large maps on a busy host may need minutes before live sensing can start.
 STATIC_MAP_PREPARATION_TIMEOUT_SECONDS = 1800.0
-_TRANSIENT_PREFLIGHT_SOURCE_ISSUES = frozenset({
-    "LOCALIZATION_SAMPLE_EXPIRED",
-    "NATIVE_PERCEPTION_DEPTH_SOURCE_INVALID_OR_EXPIRED",
-    "NATIVE_POSE_EXPIRED",
-    "NATIVE_POSE_IMU_NOT_SYNCHRONIZED",
-    "NATIVE_STATE_STREAM_EXPIRED",
-    "PERCEPTION_STREAM_STALE",
-    "SOURCE_SAMPLE_EXPIRED",
-})
+_TRANSIENT_PREFLIGHT_SOURCE_ISSUES = frozenset(
+    {
+        "LOCALIZATION_SAMPLE_EXPIRED",
+        "NATIVE_PERCEPTION_DEPTH_SOURCE_INVALID_OR_EXPIRED",
+        "NATIVE_POSE_EXPIRED",
+        "NATIVE_POSE_IMU_NOT_SYNCHRONIZED",
+        "NATIVE_STATE_STREAM_EXPIRED",
+        "PERCEPTION_STREAM_STALE",
+        "SOURCE_SAMPLE_EXPIRED",
+    }
+)
 
 
 # 功能：
@@ -61,10 +61,14 @@ def assert_native_preflight_current(receipt: dict, *, now_unix_ms: int) -> None:
         raise ValueError("NATIVE_PREFLIGHT_EVIDENCE_EXPIRED_OR_INVALID_BEFORE_ARM")
     observed = receipt.get("source_observed_at_unix_ms")
     deadline = receipt.get("valid_until_unix_ms")
-    if (receipt.get("ready") is not True or type(observed) is not int
-            or type(deadline) is not int or type(now_unix_ms) is not int
-            or not 0 <= observed <= now_unix_ms <= deadline < 2**63
-            or deadline != observed + NATIVE_PREFLIGHT_MAXIMUM_AGE_MS):
+    if (
+        receipt.get("ready") is not True
+        or type(observed) is not int
+        or type(deadline) is not int
+        or type(now_unix_ms) is not int
+        or not 0 <= observed <= now_unix_ms <= deadline < 2**63
+        or deadline != observed + NATIVE_PREFLIGHT_MAXIMUM_AGE_MS
+    ):
         raise ValueError("NATIVE_PREFLIGHT_EVIDENCE_EXPIRED_OR_INVALID_BEFORE_ARM")
 
 
@@ -95,10 +99,13 @@ class NativePerceptionReadiness:
     # 输出：
     #   None：不返回业务数据。
     def __post_init__(self) -> None:
-        if (type(self.stable_window_ms) is not int
-                or self.stable_window_ms != 0 and not 50 <= self.stable_window_ms <= 5000
-                or type(self.require_source_timestamps) is not bool
-                or type(self.require_realtime_features) is not bool):
+        if (
+            type(self.stable_window_ms) is not int
+            or self.stable_window_ms != 0
+            and not 50 <= self.stable_window_ms <= 5000
+            or type(self.require_source_timestamps) is not bool
+            or type(self.require_realtime_features) is not bool
+        ):
             raise ValueError("NATIVE_PREFLIGHT_STABILITY_CONFIGURATION_INVALID")
 
     # 功能：
@@ -127,8 +134,11 @@ class NativePerceptionReadiness:
         self.last_issue = None
         self.tracking_budget = None
         self.budget_assessment = None
-        if (not isinstance(payload, dict) or type(now_unix_ms) is not int
-                or not 0 <= now_unix_ms < 2**63):
+        if (
+            not isinstance(payload, dict)
+            or type(now_unix_ms) is not int
+            or not 0 <= now_unix_ms < 2**63
+        ):
             self.last_issue = "NATIVE_PREFLIGHT_CLOCK_OR_PAYLOAD_INVALID"
             self._reset_window()
             return False
@@ -140,11 +150,14 @@ class NativePerceptionReadiness:
             and payload.get("identity_accepted") is True
             and payload.get("truth_correction_applied") is False
             and payload.get("pose_source") == "native-estimator-fixed-deployment-binding"
-            and (not self.require_realtime_features
-                 or payload.get("realtime_features_ready") is True)
-            and type(updated) is int and 0 <= updated < 2**63
+            and (
+                not self.require_realtime_features or payload.get("realtime_features_ready") is True
+            )
+            and type(updated) is int
+            and 0 <= updated < 2**63
             and 0 <= now_unix_ms - updated <= NATIVE_PREFLIGHT_MAXIMUM_AGE_MS
-            and type(sequence) is int and 0 < sequence < 2**63
+            and type(sequence) is int
+            and 0 < sequence < 2**63
         )
         frame_time = updated
         if not valid:
@@ -154,18 +167,26 @@ class NativePerceptionReadiness:
                 self.last_issue = codes[0] if codes else "NATIVE_PERCEPTION_STREAM_NOT_HEALTHY"
             elif payload.get("identity_accepted") is not True:
                 self.last_issue = "NATIVE_PERCEPTION_IDENTITY_NOT_READY"
-            elif (self.require_realtime_features
-                  and payload.get("realtime_features_ready") is not True):
+            elif (
+                self.require_realtime_features
+                and payload.get("realtime_features_ready") is not True
+            ):
                 self.last_issue = "NATIVE_PERCEPTION_FEATURES_NOT_READY"
-            elif (type(updated) is not int or not 0 <= updated < 2**63
-                    or not 0 <= now_unix_ms-updated <= NATIVE_PREFLIGHT_MAXIMUM_AGE_MS):
+            elif (
+                type(updated) is not int
+                or not 0 <= updated < 2**63
+                or not 0 <= now_unix_ms - updated <= NATIVE_PREFLIGHT_MAXIMUM_AGE_MS
+            ):
                 self.last_issue = "NATIVE_PERCEPTION_HEALTH_CLOCK_INVALID_OR_EXPIRED"
             else:
                 self.last_issue = "NATIVE_PERCEPTION_CONTRACT_INVALID"
         if valid and self.require_source_timestamps:
             depth_time = payload.get("perception_observed_at_unix_ms")
-            if (type(depth_time) is not int or not 0 <= depth_time <= updated
-                    or now_unix_ms-depth_time > NATIVE_PREFLIGHT_MAXIMUM_AGE_MS):
+            if (
+                type(depth_time) is not int
+                or not 0 <= depth_time <= updated
+                or now_unix_ms - depth_time > NATIVE_PREFLIGHT_MAXIMUM_AGE_MS
+            ):
                 valid = False
                 self.last_issue = "NATIVE_PERCEPTION_DEPTH_SOURCE_INVALID_OR_EXPIRED"
             else:
@@ -173,27 +194,34 @@ class NativePerceptionReadiness:
         if valid and self.minimum_route_clearance_m is not None:
             variance = payload.get("localization_covariance_m2")
             observed = payload.get("localization_observed_at_unix_ms")
-            if (type(observed) is not int or observed < 0 or not 0 <= now_unix_ms - observed
-                    <= NATIVE_PREFLIGHT_MAXIMUM_AGE_MS
-                    or variance is None):
+            if (
+                type(observed) is not int
+                or observed < 0
+                or not 0 <= now_unix_ms - observed <= NATIVE_PREFLIGHT_MAXIMUM_AGE_MS
+                or variance is None
+            ):
                 valid = False
                 self.last_issue = "NATIVE_ROUTE_LOCALIZATION_EVIDENCE_UNAVAILABLE"
             else:
                 try:
                     self.budget_assessment = assess_tracking_corridor_budget(
-                        self.minimum_route_clearance_m, variance)
+                        self.minimum_route_clearance_m, variance
+                    )
                     # 先验证本次方差，再取窗口最差值；否则 NaN 可能被以前的合法值遮住。
                     self.tracking_budget = build_localization_recovery_budget(
-                        self.minimum_route_clearance_m, localization_covariance_m2=variance)
-                    self._worst_variance_m2 = max(variance, self._worst_variance_m2 or 0.)
+                        self.minimum_route_clearance_m, localization_covariance_m2=variance
+                    )
+                    self._worst_variance_m2 = max(variance, self._worst_variance_m2 or 0.0)
                     self.tracking_budget = build_localization_recovery_budget(
                         self.minimum_route_clearance_m,
-                        localization_covariance_m2=self._worst_variance_m2)
+                        localization_covariance_m2=self._worst_variance_m2,
+                    )
                     frame_time = min(observed, frame_time)
                 except (ValueError, TypeError, OverflowError) as error:
                     valid = False
-                    self.last_issue = ("NATIVE_ROUTE_UNCERTAINTY_BUDGET_UNFUNDED:"
-                                       + type(error).__name__)
+                    self.last_issue = (
+                        "NATIVE_ROUTE_UNCERTAINTY_BUDGET_UNFUNDED:" + type(error).__name__
+                    )
         # A single late source report is not proof that the producer identity
         # or clock changed. Preserve already-qualified real frames during a
         # bounded dropout, but never return ready from the unhealthy report.
@@ -216,21 +244,29 @@ class NativePerceptionReadiness:
             or (self.last_frame_time is not None and frame_time < self.last_frame_time)
             or (self.last_check_time is not None and now_unix_ms < self.last_check_time)
         )
-        distinct = valid and sequence > self.last_sequence and (
-            self.last_frame_time is None or frame_time > self.last_frame_time)
+        distinct = (
+            valid
+            and sequence > self.last_sequence
+            and (self.last_frame_time is None or frame_time > self.last_frame_time)
+        )
         # 新帧已单独通过当前年龄检查。连续性应比较相邻独立来源时刻，
         # 不能把上一帧年龄（来源间隔 + 当前处理延迟）误当成断流时长。
         # 重发旧序列仍按旧来源到现在计龄；消费端长时间失联也必须重建窗口。
         interrupted = self.last_frame_time is not None and (
             (frame_time if distinct else now_unix_ms) - self.last_frame_time
             > NATIVE_PREFLIGHT_MAXIMUM_AGE_MS
-            or (self.last_check_time is not None
-                and now_unix_ms - self.last_check_time > NATIVE_PREFLIGHT_MAXIMUM_AGE_MS)
+            or (
+                self.last_check_time is not None
+                and now_unix_ms - self.last_check_time > NATIVE_PREFLIGHT_MAXIMUM_AGE_MS
+            )
         )
         if not valid or regressed or interrupted:
             if self.last_issue is None:
-                self.last_issue = ("NATIVE_PREFLIGHT_SOURCE_REGRESSED" if regressed
-                                   else "NATIVE_PREFLIGHT_SOURCE_INTERRUPTED")
+                self.last_issue = (
+                    "NATIVE_PREFLIGHT_SOURCE_REGRESSED"
+                    if regressed
+                    else "NATIVE_PREFLIGHT_SOURCE_INTERRUPTED"
+                )
             self._reset_window()
             return False
         self.last_sequence = sequence
@@ -289,8 +325,11 @@ def _native_worker_alive(pid: int) -> bool:
 
 
 async def wait_for_initialized_native_perception(
-    path: Path, *, initialization_deadline: float | None = None,
-    initialization_evidence: dict, **health_options,
+    path: Path,
+    *,
+    initialization_deadline: float | None = None,
+    initialization_evidence: dict,
+    **health_options,
 ) -> dict:
     """Prepare static geometry on its own budget, then observe fresh live health."""
     root = path.parent
@@ -311,12 +350,14 @@ async def wait_for_initialized_native_perception(
             # A supervisor restart cannot inherit its predecessor's static or
             # live-health receipt; keep the same absolute startup deadline.
             if type(pid) is int and pid > 0 and state.get("pid") == pid:
-                if (state.get("semantic_sha256") != binding.get("semantic_sha256")
-                        or state.get("route_sha256") != binding.get("route_sha256")):
+                if state.get("semantic_sha256") != binding.get("semantic_sha256") or state.get(
+                    "route_sha256"
+                ) != binding.get("route_sha256"):
                     raise RuntimeError("STATIC_MAP_INITIALIZATION_BINDING_MISMATCH")
                 if state.get("state") == "failed":
                     raise RuntimeError(
-                        "STATIC_MAP_INITIALIZATION_FAILED:" + str(state.get("issue")))
+                        "STATIC_MAP_INITIALIZATION_FAILED:" + str(state.get("issue"))
+                    )
                 ready = state.get("state") == "ready" and _native_worker_alive(pid)
             if health_task is not None and (not ready or pid != health_pid):
                 health_task.cancel()
@@ -326,21 +367,27 @@ async def wait_for_initialized_native_perception(
             if ready:
                 if health_task is None:
                     initialization_evidence.update(
-                        status="ready", worker_pid=pid,
+                        status="ready",
+                        worker_pid=pid,
                         preparation_seconds=state.get("elapsed_seconds"),
-                        elapsed_seconds=time.monotonic() - started)
+                        elapsed_seconds=time.monotonic() - started,
+                    )
                     health_pid = pid
-                    options = {**health_options, "timeout_seconds": min(
-                        30., health_options.get("timeout_seconds", 30.), remaining)}
+                    options = {
+                        **health_options,
+                        "timeout_seconds": min(
+                            30.0, health_options.get("timeout_seconds", 30.0), remaining
+                        ),
+                    }
                     health_task = asyncio.create_task(wait_for_native_perception(path, **options))
                 # Re-read current PID/static status after health finishes before
                 # handing its unchanged freshness receipt to the arm gate.
                 if health_task.done():
                     return health_task.result()
-                await asyncio.wait({health_task}, timeout=min(.1, remaining))
+                await asyncio.wait({health_task}, timeout=min(0.1, remaining))
             else:
                 initialization_evidence.update(status="waiting")
-                await asyncio.sleep(min(.1, remaining))
+                await asyncio.sleep(min(0.1, remaining))
         initialization_evidence.update(status="timeout", elapsed_seconds=time.monotonic() - started)
         raise RuntimeError("STATIC_MAP_INITIALIZATION_STARTUP_BUDGET_EXCEEDED")
     finally:
@@ -351,9 +398,13 @@ async def wait_for_initialized_native_perception(
 
 
 async def wait_for_native_perception(
-    path: Path, *, timeout_seconds: float = 30., minimum_route_clearance_m: float | None = None,
+    path: Path,
+    *,
+    timeout_seconds: float = 30.0,
+    minimum_route_clearance_m: float | None = None,
     receiver: PerceptionHealthReceiver | None = None,
-    evidence: dict | None = None, stable_window_ms: int = 100,
+    evidence: dict | None = None,
+    stable_window_ms: int = 100,
     require_source_timestamps: bool = False,
     require_realtime_features: bool = True,
 ) -> dict:
@@ -363,17 +414,25 @@ async def wait_for_native_perception(
     deadline = started + timeout_seconds
     if minimum_route_clearance_m is not None:
         build_tracking_corridor_budget(minimum_route_clearance_m)
-    readiness = NativePerceptionReadiness(minimum_route_clearance_m=minimum_route_clearance_m,
-        stable_window_ms=stable_window_ms, require_source_timestamps=require_source_timestamps,
-        require_realtime_features=require_realtime_features)
+    readiness = NativePerceptionReadiness(
+        minimum_route_clearance_m=minimum_route_clearance_m,
+        stable_window_ms=stable_window_ms,
+        require_source_timestamps=require_source_timestamps,
+        require_realtime_features=require_realtime_features,
+    )
     if evidence is not None and type(evidence) is not dict:
         raise ValueError("NATIVE_PREFLIGHT_EVIDENCE_INVALID")
     diagnostics = evidence if evidence is not None else {}
     diagnostics.clear()
-    diagnostics.update(status="waiting", stable_window_ms=stable_window_ms,
-                       maximum_source_age_ms=NATIVE_PREFLIGHT_MAXIMUM_AGE_MS,
-                       require_realtime_features=require_realtime_features,
-                       checks=0, interruption_count=0, issue_counts={})
+    diagnostics.update(
+        status="waiting",
+        stable_window_ms=stable_window_ms,
+        maximum_source_age_ms=NATIVE_PREFLIGHT_MAXIMUM_AGE_MS,
+        require_realtime_features=require_realtime_features,
+        checks=0,
+        interruption_count=0,
+        issue_counts={},
+    )
     last_issue = "NATIVE_PERCEPTION_NOT_RECEIVED"
 
     pending = None
@@ -392,7 +451,8 @@ async def wait_for_native_perception(
                         pending = asyncio.create_task(asyncio.to_thread(_read_native_health, path))
                     # 慢读取仍占用唯一槽位，单轮超时不会堆积后台线程任务。
                     payload = await asyncio.wait_for(
-                        asyncio.shield(pending), timeout=min(.25, remaining))
+                        asyncio.shield(pending), timeout=min(0.25, remaining)
+                    )
                     pending = None
                 if time.monotonic() >= deadline:
                     last_issue = "NATIVE_PERCEPTION_READ_DEADLINE_EXCEEDED"
@@ -408,27 +468,37 @@ async def wait_for_native_perception(
                     diagnostics["route_budget_assessment"] = readiness.budget_assessment
                 # 连续性成立不等于还有足够交接时间；不能把只剩几毫秒的旧帧交给解锁。
                 # 等下一份更鲜的真实来源，保留原时刻与传感器期限，不续期、不降低稳定窗口。
-                if ready and (readiness.source_observed_at_unix_ms
-                              + NATIVE_PREFLIGHT_MAXIMUM_AGE_MS - int(time.time() * 1000)
-                              < LOCAL_DISPATCH_RESERVE_MS):
+                if ready and (
+                    readiness.source_observed_at_unix_ms
+                    + NATIVE_PREFLIGHT_MAXIMUM_AGE_MS
+                    - int(time.time() * 1000)
+                    < LOCAL_DISPATCH_RESERVE_MS
+                ):
                     ready = False
-                    readiness.last_issue = 'NATIVE_PREFLIGHT_WAITING_FOR_DISPATCH_MARGIN'
+                    readiness.last_issue = "NATIVE_PREFLIGHT_WAITING_FOR_DISPATCH_MARGIN"
                 if ready:
                     if time.monotonic() >= deadline:
                         break
-                    receipt = {"ready": True, "independent_frames": readiness.independent_frames,
-                            "latest_sequence": readiness.last_sequence,
-                            "confirmed_at_unix_ms": now,
-                            "source_observed_at_unix_ms": readiness.source_observed_at_unix_ms,
-                            "valid_until_unix_ms": (readiness.source_observed_at_unix_ms
-                                                    + NATIVE_PREFLIGHT_MAXIMUM_AGE_MS),
-                            "elapsed_seconds": time.monotonic() - started,
-                            "transport": "run-scoped-datagram" if receiver is not None else "file",
-                            "dispatch_reserve_ms": LOCAL_DISPATCH_RESERVE_MS,
-                            "tracking_budget": readiness.tracking_budget,
-                            "uncertainty_basis": ("live-native-localization"
-                                if readiness.tracking_budget is not None else "not-assessed"),
-                            "truth_correction_applied": False}
+                    receipt = {
+                        "ready": True,
+                        "independent_frames": readiness.independent_frames,
+                        "latest_sequence": readiness.last_sequence,
+                        "confirmed_at_unix_ms": now,
+                        "source_observed_at_unix_ms": readiness.source_observed_at_unix_ms,
+                        "valid_until_unix_ms": (
+                            readiness.source_observed_at_unix_ms + NATIVE_PREFLIGHT_MAXIMUM_AGE_MS
+                        ),
+                        "elapsed_seconds": time.monotonic() - started,
+                        "transport": "run-scoped-datagram" if receiver is not None else "file",
+                        "dispatch_reserve_ms": LOCAL_DISPATCH_RESERVE_MS,
+                        "tracking_budget": readiness.tracking_budget,
+                        "uncertainty_basis": (
+                            "live-native-localization"
+                            if readiness.tracking_budget is not None
+                            else "not-assessed"
+                        ),
+                        "truth_correction_applied": False,
+                    }
                     diagnostics.update(receipt)
                     diagnostics["status"] = "ready"
                     return receipt
@@ -439,18 +509,21 @@ async def wait_for_native_perception(
                 if pending is not None and pending.done():
                     pending = None
                 readiness.observe({}, now_unix_ms=int(time.time() * 1000))
-                last_issue = ("NATIVE_PERCEPTION_NOT_RECEIVED"
-                              if isinstance(error, FileNotFoundError)
-                              else "NATIVE_PERCEPTION_READ_" + type(error).__name__)
+                last_issue = (
+                    "NATIVE_PERCEPTION_NOT_RECEIVED"
+                    if isinstance(error, FileNotFoundError)
+                    else "NATIVE_PERCEPTION_READ_" + type(error).__name__
+                )
             diagnostics["last_issue"] = last_issue
             counts = diagnostics["issue_counts"]
             key = last_issue if last_issue in counts or len(counts) < 32 else "OTHER"
             counts[key] = counts.get(key, 0) + 1
-            await asyncio.sleep(max(0., min(.05, deadline - time.monotonic())))
+            await asyncio.sleep(max(0.0, min(0.05, deadline - time.monotonic())))
         diagnostics["status"] = "timeout"
     except BaseException as error:
         diagnostics["status"] = (
-            "cancelled" if isinstance(error, asyncio.CancelledError) else "failed")
+            "cancelled" if isinstance(error, asyncio.CancelledError) else "failed"
+        )
         diagnostics["failure_type"] = type(error).__name__
         raise
     finally:

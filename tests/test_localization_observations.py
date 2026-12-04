@@ -8,13 +8,13 @@ from types import SimpleNamespace
 import pytest
 
 from dronedream_agent_core.contracts import QuaternionWxyz, RawMetricRangeScan, Vector3
-from dronedream_agent_core.depth_sensor_binding import DepthSensorBinding
+from dronedream_agent_core.depth_binding import DepthSensorBinding
 from dronedream_agent_core.hashing import sha256_json
 from dronedream_agent_core.localization_observations import (
     GeometryObservationCapture,
     encode_geometry_record,
 )
-from dronedream_agent_core.runtime_sensor_contracts import (
+from dronedream_agent_core.sensor_contracts import (
     RuntimeSensorRegistry,
     oakd_lite_depth_sensor_contract,
 )

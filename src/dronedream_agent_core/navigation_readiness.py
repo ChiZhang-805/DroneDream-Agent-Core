@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 
 from .assets import read_map_semantic_object
-from .contracts import MapAsset, MapCatalog, NavigationReadinessReport, VehicleAsset
+from .contracts import (
+    MapAsset,
+    MapCatalog,
+    MissionAssetPairQualificationBinding,
+    NavigationReadinessReport,
+    VehicleAsset,
+)
+from .xml_values import parse_xml
 
 LOCALIZATION_SENSORS = frozenset(
     {"vio", "visual-inertial-odometry", "slam", "lidar-slam", "depth-slam", "stereo-vio"}
@@ -24,6 +33,32 @@ OBSTACLE_SENSORS = frozenset(
         "point-cloud",
     }
 )
+
+
+def static_gazebo_world_sha256(world_sdf: Path) -> str | None:
+    """Identify a self-contained, stationary base world before the simulator spawns a vehicle."""
+    limit = 8 * 1024 * 1024
+    try:
+        with world_sdf.open("rb") as stream:
+            content = stream.read(limit + 1)
+        root = parse_xml(content, maximum_bytes=limit)
+    except (OSError, ParseError, ValueError):
+        return None
+    worlds = root.findall("world")
+    if root.tag != "sdf" or len(worlds) != 1:
+        return None
+    world = worlds[0]
+    if any(
+        element.tag in {"actor", "include", "plugin", "population", "state"}
+        for element in world.iter()
+    ):
+        return None
+    models = list(world.iter("model"))
+    if not models or any(
+        (model.findtext("static") or "").strip() not in {"true", "1"} for model in models
+    ):
+        return None
+    return hashlib.sha256(content).hexdigest()
 
 
 # 功能：
@@ -50,15 +85,23 @@ def _semantic(path: Path) -> dict[str, object]:
 #   vehicle：所选机体及其配置的传感器。
 # 输出：
 #   report：各类能力状态、传感器名称和缺失证据原因组成的报告。
-def assess_navigation_readiness(graph: MapAsset, catalog: MapCatalog, semantic_path: Path,
-                                vehicle: VehicleAsset) -> NavigationReadinessReport:
-    if (not isinstance(graph, MapAsset) or not isinstance(catalog, MapCatalog)
-            or not isinstance(vehicle, VehicleAsset)
-            or type(catalog.topology_available) is not bool
-            or not isinstance(vehicle.sensors, list)
-            or len(vehicle.sensors) > 128
-            or any(type(sensor) is not str or not 0 < len(sensor) <= 160
-                   for sensor in vehicle.sensors)):
+def assess_navigation_readiness(
+    graph: MapAsset,
+    catalog: MapCatalog,
+    semantic_path: Path,
+    vehicle: VehicleAsset,
+    *,
+    verified_simulation_pair: MissionAssetPairQualificationBinding | None = None,
+) -> NavigationReadinessReport:
+    if (
+        not isinstance(graph, MapAsset)
+        or not isinstance(catalog, MapCatalog)
+        or not isinstance(vehicle, VehicleAsset)
+        or type(catalog.topology_available) is not bool
+        or not isinstance(vehicle.sensors, list)
+        or len(vehicle.sensors) > 128
+        or any(type(sensor) is not str or not 0 < len(sensor) <= 160 for sensor in vehicle.sensors)
+    ):
         raise ValueError("NAVIGATION_READINESS_ASSET_INPUT_INVALID")
     semantic = _semantic(semantic_path)
     collisions = semantic.get("collision_primitives")
@@ -66,16 +109,27 @@ def assess_navigation_readiness(graph: MapAsset, catalog: MapCatalog, semantic_p
     sensors = {sensor.strip().lower() for sensor in vehicle.sensors}
     localization_sensor_present = bool(sensors & LOCALIZATION_SENSORS)
     obstacle_sensor_present = bool(sensors & OBSTACLE_SENSORS)
+    runtime = semantic.get("runtime_bindings")
+    if isinstance(runtime, dict) and runtime.get("simulator") == "gazebo-harmonic":
+        # SDFormat names identify a configured simulated sensor. Its stream still
+        # needs independent Runtime verification below.
+        obstacle_sensor_present |= bool(sensors & {"gpu_lidar", "depth_camera", "rgbd_camera"})
 
     perception_runtime = semantic.get("perception_runtime")
     if not isinstance(perception_runtime, dict):
         perception_runtime = {}
-    indoor_localization = (localization_sensor_present
-        and perception_runtime.get("localization_runtime_verified") is True)
-    obstacle_perception = (obstacle_sensor_present
-        and perception_runtime.get("obstacle_perception_runtime_verified") is True)
-    metric_fusion_ready = (perception_runtime.get("metric_fusion_runtime_verified") is True
-        and perception_runtime.get("stale_stream_watchdog_verified") is True)
+    indoor_localization = (
+        localization_sensor_present
+        and perception_runtime.get("localization_runtime_verified") is True
+    )
+    obstacle_perception = (
+        obstacle_sensor_present
+        and perception_runtime.get("obstacle_perception_runtime_verified") is True
+    )
+    metric_fusion_ready = (
+        perception_runtime.get("metric_fusion_runtime_verified") is True
+        and perception_runtime.get("stale_stream_watchdog_verified") is True
+    )
 
     navigation_layers = semantic.get("navigation_layers")
     if not isinstance(navigation_layers, dict):
@@ -89,8 +143,10 @@ def assess_navigation_readiness(graph: MapAsset, catalog: MapCatalog, semantic_p
     dynamic_tracking = semantic.get("dynamic_obstacle_tracking")
     if not isinstance(dynamic_tracking, dict):
         dynamic_tracking = {}
-    dynamic_tracking_ready = (dynamic_tracking.get("runtime_verified") is True
-        and perception_runtime.get("dynamic_tracking_runtime_verified") is True)
+    dynamic_tracking_ready = (
+        dynamic_tracking.get("runtime_verified") is True
+        and perception_runtime.get("dynamic_tracking_runtime_verified") is True
+    )
 
     execution = semantic.get("execution")
     if not isinstance(execution, dict):
@@ -103,6 +159,16 @@ def assess_navigation_readiness(graph: MapAsset, catalog: MapCatalog, semantic_p
             "px4_mission_smoke_verified",
         )
     )
+    if (
+        verified_simulation_pair is not None
+        and isinstance(runtime, dict)
+        and runtime.get("simulator") == "gazebo-harmonic"
+        and verified_simulation_pair.map_asset_id == graph.asset_id
+        and verified_simulation_pair.vehicle_asset_id == vehicle.asset_id
+        and {"gazebo_sim", "px4_commit", "runtime_manifest_sha256"}
+        <= verified_simulation_pair.environment_versions.keys()
+    ):
+        qualified_static_simulation = True
     static_planning = catalog.topology_available and bool(graph.edges) and static_collision_ready
     dynamic_ready = (
         static_planning
@@ -157,23 +223,30 @@ def assess_navigation_readiness(graph: MapAsset, catalog: MapCatalog, semantic_p
 # 输出：
 #   None：不返回业务数据。
 def enforce_environment_readiness(environment_mode: str, report: NavigationReadinessReport) -> None:
-    if environment_mode not in ("qualified-static-map", "known-map-with-dynamic-obstacles",
-                                "unknown-indoor-environment"):
+    if environment_mode not in (
+        "qualified-static-map",
+        "known-map-with-dynamic-obstacles",
+        "unknown-indoor-environment",
+    ):
         raise ValueError("NAVIGATION_ENVIRONMENT_MODE_INVALID")
     if not isinstance(report, NavigationReadinessReport):
         raise ValueError("NAVIGATION_READINESS_REPORT_INVALID")
     # 副本也可能绕过赋值检查，不能让字符串 false 变成有效布尔声明。
     report = NavigationReadinessReport.model_validate(report.model_dump(), strict=True)
-    dynamic_dependencies = (report.static_map_planning_ready
-        and report.static_collision_geometry_ready and report.indoor_localization_ready
-        and report.onboard_obstacle_perception_ready and report.dynamic_obstacle_tracking_ready
-        and report.known_dynamic_map_autonomy_ready)
+    dynamic_dependencies = (
+        report.static_map_planning_ready
+        and report.static_collision_geometry_ready
+        and report.indoor_localization_ready
+        and report.onboard_obstacle_perception_ready
+        and report.dynamic_obstacle_tracking_ready
+        and report.known_dynamic_map_autonomy_ready
+    )
     if environment_mode == "known-map-with-dynamic-obstacles":
         if not dynamic_dependencies:
             raise ValueError("KNOWN_DYNAMIC_MAP_AUTONOMY_NOT_READY")
-    elif (
-        environment_mode == "unknown-indoor-environment"
-        and not (report.arbitrary_indoor_autonomy_ready
-                 and dynamic_dependencies and report.occupancy_esdf_ready)
+    elif environment_mode == "unknown-indoor-environment" and not (
+        report.arbitrary_indoor_autonomy_ready
+        and dynamic_dependencies
+        and report.occupancy_esdf_ready
     ):
         raise ValueError("ARBITRARY_INDOOR_AUTONOMY_NOT_READY")

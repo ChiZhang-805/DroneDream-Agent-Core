@@ -8,7 +8,7 @@ copying the public product shell.
 The first-party code permits modification, redistribution, and commercial use.
 Third-party software, model weights, and imported assets retain their own terms;
 see [Third-party notices](THIRD_PARTY_NOTICES.md) and
-[Open-source publication boundaries](docs/open-source-publication.md).
+[Open-source publication boundaries](docs/publication.md).
 Production databases, user conversations, credentials, and private training or
 experiment records are not part of the source-code license or public export.
 
@@ -24,7 +24,7 @@ resolve inside this repository. The heading bench takes explicit `--assets`,
 Public source: [DroneDream-Agent-Core](https://github.com/ChiZhang-805/DroneDream-Agent-Core).
 The clean public repository starts from the current source, not private incubation
 history. School Map and My Drone are included with an explicit
-[MIT asset grant](docs/default-assets-license.md); no pretrained model weights or
+[MIT asset grant](docs/asset-license.md); no pretrained model weights or
 production account data are included. Historical evidence references below describe
 development milestones, not evidence bundled in this public snapshot or approval
 of the current continuous-control candidate.
@@ -76,8 +76,8 @@ controlled landing rather than unbounded motion.
 ### Hybrid local-policy development status
 
 The dependency-ordered implementation ledger is maintained in
-[the autonomy architecture master plan](docs/AUTONOMY_ARCHITECTURE_MASTER_PLAN.md).
-[The earlier continuous-control baseline](docs/CONTINUOUS_CONTROL_UPGRADE.md) records the starting evidence.
+[the autonomy architecture master plan](docs/autonomy-plan.md).
+[The earlier continuous-control baseline](docs/control-history.md) records the starting evidence.
 The current direct-control candidate has nine ONNX artifacts and has not passed
 its closed-loop flight trial. Historical candidate-ranking successes below do
 not qualify the continuous-control weights. The baseline also identifies missing
@@ -280,9 +280,9 @@ src/dronedream_agent_core/
   collision.py       Static route-clearance validation
   px4_track.py       ENU-to-PX4 track construction
   gazebo_adapter.py  ROS 2 / Gazebo / PX4 lifecycle and evidence
-  local_policy_packages.py Immutable local-model packages and qualification selection
-  local_policy_port.py Fixed-tensor ONNX inference through the structured model boundary
-  local_policy_training.py Reproducible navigation and independent risk-model training
+  policy_packages.py Immutable local-model packages and qualification selection
+  policy_port.py Fixed-tensor ONNX inference through the structured model boundary
+  policy_training.py Reproducible navigation and independent risk-model training
   evidence.py        Append-only hash-linked ledger
 ros_ws/              ROS 2 messages and the raw Gazebo observation node
 official_plugins/    Source for separately packaged first-party MCP plugins
@@ -368,9 +368,9 @@ From the `DroneDreamRuntime` WSL distribution:
 cd ros_ws
 colcon build --symlink-install
 cd ..
-bash scripts/verify_ros2_dds.sh /tmp/dronedream-dds
-bash scripts/verify_ros_gz_school_map.sh /path/to/world.physics.sdf /path/to/my-drone/model.sdf /tmp/dronedream-ros-gz
-bash scripts/verify_ros_gz_raw_observer.sh /path/to/world.physics.sdf /path/to/my-drone/model.sdf /tmp/dronedream-observer
+bash scripts/verify_dds.sh /tmp/dronedream-dds
+bash scripts/verify_school.sh /path/to/world.physics.sdf /path/to/my-drone/model.sdf /tmp/dronedream-ros-gz
+bash scripts/verify_observer.sh /path/to/world.physics.sdf /path/to/my-drone/model.sdf /tmp/dronedream-observer
 ```
 
 These checks exercise actual DDS discovery, the actual School Map world and vehicle,

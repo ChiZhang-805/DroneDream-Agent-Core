@@ -208,7 +208,7 @@ def runtime_route_to_px4_track(request: RuntimeTrackRequest, graph: MapAsset) ->
         coordinate_contract=prior_track.coordinate_contract.model_copy(deep=True),
         points=points,
         source_world_points=world_points,
-        stop_at_waypoints=True,
+        stop_at_waypoints=prior_track.stop_at_waypoints,
         waypoint_hold_seconds=prior_track.waypoint_hold_seconds,
         waypoint_position_tolerance_m=prior_track.waypoint_position_tolerance_m,
         waypoint_speed_tolerance_mps=prior_track.waypoint_speed_tolerance_mps,

@@ -3,9 +3,9 @@
 from types import SimpleNamespace
 
 import pytest
-from test_executed_demonstration_dataset import source_fixture
+from test_demonstration_dataset import source_fixture
 
-from dronedream_agent_core.local_expert_harness import NAVIGATION_EXPERT_ROLES
+from dronedream_agent_core.expert_routing import NAVIGATION_EXPERT_ROLES
 from dronedream_agent_core.temporal_evidence import TemporalEvidence
 from dronedream_agent_core.training.demonstration_readiness import (
     demonstration_readiness,
@@ -22,12 +22,12 @@ from dronedream_agent_core.training.demonstrations import collect_demonstrations
 # 输出：
 #   None：计数保留动作但明确显示窗口缺口。
 def test_isolated_action_has_zero_windows(tmp_path):
-    source_fixture(tmp_path / 'run')
-    corpus = collect_demonstrations([tmp_path / 'run'], require_visual=False)
+    source_fixture(tmp_path / "run")
+    corpus = collect_demonstrations([tmp_path / "run"], require_visual=False)
     report = demonstration_readiness(corpus)
-    assert sum(row['executed_labels'] for row in report['roles'].values()) == 1
-    assert all(row['complete_windows'] == 0 for row in report['roles'].values())
-    assert not report['all_roles_have_windows'] and not report['qualified_for_flight']
+    assert sum(row["executed_labels"] for row in report["roles"].values()) == 1
+    assert all(row["complete_windows"] == 0 for row in report["roles"].values())
+    assert not report["all_roles_have_windows"] and not report["qualified_for_flight"]
 
 
 # 功能：
@@ -37,10 +37,10 @@ def test_isolated_action_has_zero_windows(tmp_path):
 # 输出：
 #   None：缺少任务来源映射时仍拒绝训练材料。
 def test_readiness_does_not_hide_invalid_sources(tmp_path):
-    source_fixture(tmp_path / 'run')
-    corpus = collect_demonstrations([tmp_path / 'run'], require_visual=False)
+    source_fixture(tmp_path / "run")
+    corpus = collect_demonstrations([tmp_path / "run"], require_visual=False)
     corpus.stream_groups.clear()
-    with pytest.raises(ValueError, match='MISSION_GROUP_MISSING'):
+    with pytest.raises(ValueError, match="MISSION_GROUP_MISSING"):
         demonstration_readiness(corpus)
 
 
@@ -50,17 +50,27 @@ def test_readiness_does_not_hide_invalid_sources(tmp_path):
 #   gap：相邻真实来源间隔；reset：是否在最后一个观测显式重置。
 # 输出：
 #   None：诊断不把断档历史算成完整窗口。
-@pytest.mark.parametrize('gap,reset,ready,longest', [(250, False, 1, 16), (251, False, 0, 1), (200, True, 0, 15)])
+@pytest.mark.parametrize(
+    "gap,reset,ready,longest", [(250, False, 1, 16), (251, False, 0, 1), (200, True, 0, 15)]
+)
 def test_temporal_coverage_uses_actual_history_boundary(gap, reset, ready, longest):
-    observations = [SimpleNamespace(temporal_evidence=TemporalEvidence(stream_id='synthetic',
-        sample_sha256=f'{index:064x}', observed_at_unix_ms=1000 + index * gap,
-        reset_history=reset and index == 15)) for index in range(16)]
+    observations = [
+        SimpleNamespace(
+            temporal_evidence=TemporalEvidence(
+                stream_id="synthetic",
+                sample_sha256=f"{index:064x}",
+                observed_at_unix_ms=1000 + index * gap,
+                reset_history=reset and index == 15,
+            )
+        )
+        for index in range(16)
+    ]
     report = temporal_coverage(observations)
-    assert report['complete_history_observations'] == ready
-    assert report['longest_contiguous_observations'] == longest
-    assert report['gap_reset_count'] == (15 if gap == 251 else 0)
-    assert report['explicit_reset_count'] == int(reset)
-    assert report['source_gap_max_ms'] == gap
+    assert report["complete_history_observations"] == ready
+    assert report["longest_contiguous_observations"] == longest
+    assert report["gap_reset_count"] == (15 if gap == 251 else 0)
+    assert report["explicit_reset_count"] == int(reset)
+    assert report["source_gap_max_ms"] == gap
 
 
 # 功能：
@@ -70,11 +80,13 @@ def test_temporal_coverage_uses_actual_history_boundary(gap, reset, ready, longe
 # 输出：
 #   None：重复来源报错，空统计保持明确缺失。
 def test_temporal_coverage_rejects_replay_and_handles_empty():
-    evidence = TemporalEvidence(stream_id='synthetic', sample_sha256='a' * 64, observed_at_unix_ms=1000)
+    evidence = TemporalEvidence(
+        stream_id="synthetic", sample_sha256="a" * 64, observed_at_unix_ms=1000
+    )
     row = SimpleNamespace(temporal_evidence=evidence)
-    with pytest.raises(ValueError, match='REPEATED_SOURCE'):
+    with pytest.raises(ValueError, match="REPEATED_SOURCE"):
         temporal_coverage([row, row])
-    assert temporal_coverage([])['source_gap_max_ms'] is None
+    assert temporal_coverage([])["source_gap_max_ms"] is None
 
 
 # 功能：
@@ -86,10 +98,16 @@ def test_temporal_coverage_rejects_replay_and_handles_empty():
 #   reset：显式重置标志。
 # 输出：
 #   row：带身份和合法角色的合成诊断记录。
-def history_row(index, timestamp, stream='synthetic', reset=False):
-    row = SimpleNamespace(temporal_evidence=TemporalEvidence(stream_id=stream,
-        sample_sha256=f'{index:064x}', observed_at_unix_ms=timestamp, reset_history=reset),
-        navigation_expert_role=NAVIGATION_EXPERT_ROLES[0])
+def history_row(index, timestamp, stream="synthetic", reset=False):
+    row = SimpleNamespace(
+        temporal_evidence=TemporalEvidence(
+            stream_id=stream,
+            sample_sha256=f"{index:064x}",
+            observed_at_unix_ms=timestamp,
+            reset_history=reset,
+        ),
+        navigation_expert_role=NAVIGATION_EXPERT_ROLES[0],
+    )
     return row
 
 
@@ -101,11 +119,11 @@ def history_row(index, timestamp, stream='synthetic', reset=False):
 #   None：末帧恢复标签可直接使用前十五帧历史。
 def test_label_history_preserves_unlabelled_and_other_role_context():
     observations = [history_row(index, 1000 + 200 * index) for index in range(16)]
-    observations[-1].navigation_expert_role = 'recovery-policy'
+    observations[-1].navigation_expert_role = "recovery-policy"
     report = label_history_coverage([observations[0], observations[-1]], observations)
-    assert report['roles']['recovery-policy']['ready_labels'] == 1
-    assert report['roles']['recovery-policy']['incomplete_labels'] == 0
-    assert sum(row['ready_labels'] for row in report['roles'].values()) == 1
+    assert report["roles"]["recovery-policy"]["ready_labels"] == 1
+    assert report["roles"]["recovery-policy"]["incomplete_labels"] == 0
+    assert sum(row["ready_labels"] for row in report["roles"].values()) == 1
 
 
 # 功能：
@@ -114,19 +132,28 @@ def test_label_history_preserves_unlabelled_and_other_role_context():
 #   kind：制造的历史边界类型。
 # 输出：
 #   None：诊断给出的可用历史和部署规则一致。
-@pytest.mark.parametrize('kind', ['source-gap', 'explicit-reset', 'source-switch'])
+@pytest.mark.parametrize("kind", ["source-gap", "explicit-reset", "source-switch"])
 def test_label_history_attributes_incomplete_window_to_actual_reset(kind):
     observations = [history_row(index, 1000 + 250 * index) for index in range(16)]
-    observations.append(history_row(16, 5001 if kind == 'source-gap' else 5000,
-        stream='synthetic-z' if kind == 'source-switch' else 'synthetic', reset=kind == 'explicit-reset'))
-    observations.append(history_row(17, 5200,
-        stream='synthetic-z' if kind == 'source-switch' else 'synthetic'))
+    observations.append(
+        history_row(
+            16,
+            5001 if kind == "source-gap" else 5000,
+            stream="synthetic-z" if kind == "source-switch" else "synthetic",
+            reset=kind == "explicit-reset",
+        )
+    )
+    observations.append(
+        history_row(17, 5200, stream="synthetic-z" if kind == "source-switch" else "synthetic")
+    )
     report = label_history_coverage(observations[-2:], observations)
-    role = report['roles'][NAVIGATION_EXPERT_ROLES[0]]
-    assert role['ready_labels'] == 0 and role['incomplete_labels'] == 2
-    assert role['reset_causes'] == {kind: 2}
-    assert role['available_history_histogram'] == {'1': 1, '2': 1}
-    assert role['examples'][0]['reset_gap_ms'] == (251 if kind == 'source-gap' else 250 if kind == 'explicit-reset' else None)
+    role = report["roles"][NAVIGATION_EXPERT_ROLES[0]]
+    assert role["ready_labels"] == 0 and role["incomplete_labels"] == 2
+    assert role["reset_causes"] == {kind: 2}
+    assert role["available_history_histogram"] == {"1": 1, "2": 1}
+    assert role["examples"][0]["reset_gap_ms"] == (
+        251 if kind == "source-gap" else 250 if kind == "explicit-reset" else None
+    )
 
 
 # 功能：
@@ -135,16 +162,23 @@ def test_label_history_attributes_incomplete_window_to_actual_reset(kind):
 #   mutation：待验证的来源损坏类型。
 # 输出：
 #   None：每种损坏均抛出明确错误。
-@pytest.mark.parametrize('mutation,error', [('label', 'REPEATED_LABEL'), ('source', 'REPEATED_SOURCE'),
-    ('missing', 'LABEL_WITHOUT_SOURCE'), ('timestamp', 'LABEL_OBSERVATION_MISMATCH')])
+@pytest.mark.parametrize(
+    "mutation,error",
+    [
+        ("label", "REPEATED_LABEL"),
+        ("source", "REPEATED_SOURCE"),
+        ("missing", "LABEL_WITHOUT_SOURCE"),
+        ("timestamp", "LABEL_OBSERVATION_MISMATCH"),
+    ],
+)
 def test_label_history_rejects_corrupt_lineage(mutation, error):
     observations = [history_row(0, 1000)]
-    labels = [history_row(0, 1001 if mutation == 'timestamp' else 1000)]
-    if mutation == 'label':
+    labels = [history_row(0, 1001 if mutation == "timestamp" else 1000)]
+    if mutation == "label":
         labels *= 2
-    elif mutation == 'source':
+    elif mutation == "source":
         observations *= 2
-    elif mutation == 'missing':
+    elif mutation == "missing":
         observations = []
     with pytest.raises(ValueError, match=error):
         label_history_coverage(labels, observations)

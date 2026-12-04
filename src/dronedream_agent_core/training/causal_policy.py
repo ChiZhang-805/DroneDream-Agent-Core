@@ -30,15 +30,15 @@ from ..causal_control import (
     control_history_row,
 )
 from ..contracts import StrictModel
-from ..control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..expert_routing import NAVIGATION_EXPERT_ROLES
+from ..feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
 from ..hashing import sha256_json
-from ..local_expert_harness import NAVIGATION_EXPERT_ROLES
-from ..local_policy_training import (
+from ..pilot_mapping import PilotControlLimits
+from ..policy_training import (
     LocalPolicyObservation,
     LocalPolicyTrainingSample,
     require_behavior_supervision,
 )
-from ..pilot_control_mapping import PilotControlLimits
 from .causal_device import causal_device_evidence, causal_training_device
 from .causal_regularization import (
     CausalRegularization,
@@ -51,6 +51,7 @@ from .flight_environment import MODES
 
 class CausalPolicyConfig(StrictModel):
     """Bound recurrent architecture and offline training sizes in exported model identity."""
+
     history_length: int = Field(default=CONTROL_HISTORY_LENGTH, ge=4, le=32)
     encoder_width: int = Field(default=64, ge=32, le=256)
     recurrent_width: int = Field(default=64, ge=32, le=256)
@@ -58,8 +59,8 @@ class CausalPolicyConfig(StrictModel):
     visual_feature_count: int = Field(default=0, ge=0, le=65536)
     epochs: int = Field(default=120, ge=1, le=10000)
     batch_size: int = Field(default=64, ge=1, le=4096)
-    learning_rate: float = Field(default=.001, gt=0, le=.01)
-    gradient_norm: float = Field(default=1., gt=0, le=10)
+    learning_rate: float = Field(default=0.001, gt=0, le=0.01)
+    gradient_norm: float = Field(default=1.0, gt=0, le=10)
     seed: int = Field(default=805, ge=0)
 
 
@@ -87,8 +88,11 @@ def _validated_config(config: CausalPolicyConfig) -> CausalPolicyConfig:
 def _validated_observation(sample):
     if not isinstance(sample, LocalPolicyObservation):
         raise ValueError("CAUSAL_TRAINING_OBSERVATION_INVALID")
-    contract = (LocalPolicyTrainingSample if isinstance(sample, LocalPolicyTrainingSample)
-                else LocalPolicyObservation)
+    contract = (
+        LocalPolicyTrainingSample
+        if isinstance(sample, LocalPolicyTrainingSample)
+        else LocalPolicyObservation
+    )
     payload = sample.model_dump(mode="python")
     # 严格模式要求 dataclass 实例，不能把 model_dump 的字典直接当成合法实例。
     # 重新构造冻结限额既保持类型，也再次执行物理尺度校验。
@@ -114,13 +118,18 @@ class CausalPilotPolicy(nn.Module):
         super().__init__()
         self.config = config = _validated_config(config)
         self.observation_encoder = nn.Sequential(
-            nn.Linear(CONTROL_HISTORY_WIDTH, config.encoder_width), nn.SiLU(),
+            nn.Linear(CONTROL_HISTORY_WIDTH, config.encoder_width),
+            nn.SiLU(),
         )
         self.recurrent = nn.GRUCell(config.encoder_width, config.recurrent_width)
         self.control_head = nn.Sequential(
-            nn.Linear(config.encoder_width + config.recurrent_width + config.visual_feature_count,
-                      config.head_width), nn.SiLU(),
-            nn.Linear(config.head_width, config.encoder_width), nn.SiLU(),
+            nn.Linear(
+                config.encoder_width + config.recurrent_width + config.visual_feature_count,
+                config.head_width,
+            ),
+            nn.SiLU(),
+            nn.Linear(config.head_width, config.encoder_width),
+            nn.SiLU(),
         )
         self.mode_head = nn.Linear(config.encoder_width, 4)
         self.axes_head = nn.Linear(config.encoder_width, 4)
@@ -139,15 +148,17 @@ class CausalPilotPolicy(nn.Module):
     # 输出：
     #   hidden：控制头使用的融合隐向量。
     def latent(self, state, realtime, realtime_mask, history, history_mask, visual=None):
-        current = torch.cat((state, realtime * realtime_mask, realtime_mask,
-                             history[:, -1, -1:]), dim=-1)
+        current = torch.cat(
+            (state, realtime * realtime_mask, realtime_mask, history[:, -1, -1:]), dim=-1
+        )
         encoded = self.observation_encoder(current)
-        h = torch.zeros((state.shape[0], self.config.recurrent_width),
-                        dtype=state.dtype, device=state.device)
+        h = torch.zeros(
+            (state.shape[0], self.config.recurrent_width), dtype=state.dtype, device=state.device
+        )
         # 固定有界展开便于 ONNX 部署；历史构造层禁止未来帧和重复轮询伪样本。
         for index in range(self.config.history_length):
             candidate = self.recurrent(self.observation_encoder(history[:, index]), h)
-            valid = history_mask[:, index:index + 1]
+            valid = history_mask[:, index : index + 1]
             h = valid * candidate + (1 - valid) * h
         pieces = [encoded, h]
         if self.config.visual_feature_count:
@@ -184,6 +195,7 @@ class CausalPilotPolicy(nn.Module):
 @dataclass(frozen=True)
 class CausalExample:
     """One labelled current frame and its ordered, source-identified sensor history."""
+
     sample: LocalPolicyTrainingSample
     history: list[list[float]]
     history_mask: list[float]
@@ -200,20 +212,33 @@ class CausalExample:
 # 输出：
 #   copied_keys：实际复制的状态键列表。
 def initialize_sensor_encoder(target: CausalPilotPolicy, source: CausalPilotPolicy) -> list[str]:
-    if not isinstance(target, CausalPilotPolicy) or not isinstance(source, CausalPilotPolicy) or target is source:
+    if (
+        not isinstance(target, CausalPilotPolicy)
+        or not isinstance(source, CausalPilotPolicy)
+        or target is source
+    ):
         raise ValueError("CAUSAL_ENCODER_TRANSFER_MODEL_INVALID")
-    target_config, source_config = _validated_config(target.config), _validated_config(source.config)
+    target_config, source_config = (
+        _validated_config(target.config),
+        _validated_config(source.config),
+    )
     fields = ("history_length", "encoder_width", "recurrent_width", "visual_feature_count")
     if any(getattr(target_config, field) != getattr(source_config, field) for field in fields):
         raise ValueError("CAUSAL_ENCODER_TRANSFER_ARCHITECTURE_MISMATCH")
     prefixes = ("observation_encoder.", "recurrent.")
     source_state, target_state = source.state_dict(), target.state_dict()
     copied_keys = sorted(key for key in target_state if key.startswith(prefixes))
-    if not copied_keys or set(copied_keys) != {key for key in source_state if key.startswith(prefixes)}:
+    if not copied_keys or set(copied_keys) != {
+        key for key in source_state if key.startswith(prefixes)
+    }:
         raise ValueError("CAUSAL_ENCODER_TRANSFER_STATE_MISMATCH")
     for key in copied_keys:
         value, wanted = source_state[key], target_state[key]
-        if value.shape != wanted.shape or value.dtype != torch.float32 or not torch.isfinite(value).all():
+        if (
+            value.shape != wanted.shape
+            or value.dtype != torch.float32
+            or not torch.isfinite(value).all()
+        ):
             raise ValueError("CAUSAL_ENCODER_TRANSFER_WEIGHTS_INVALID")
     # 保留全部新输出头；load_state_dict 将数据复制到目标，不让后续训练修改基座。
     target_state.update({key: source_state[key].detach().clone() for key in copied_keys})
@@ -233,7 +258,9 @@ def initialize_sensor_encoder(target: CausalPilotPolicy, source: CausalPilotPoli
 # 输出：
 #   results：独立持有当前记录、完整历史和来源摘要的训练窗口列表。
 def causal_examples(
-    samples: list[LocalPolicyTrainingSample], *, stream_groups: dict[str, str],
+    samples: list[LocalPolicyTrainingSample],
+    *,
+    stream_groups: dict[str, str],
     history_length: int = CONTROL_HISTORY_LENGTH,
     navigation_role: str | None = None,
     history_observations: list[LocalPolicyObservation] | None = None,
@@ -262,18 +289,28 @@ def causal_examples(
         if sample.target_action_index not in range(8, 12) or len(sample.target_pilot_control) != 4:
             raise ValueError("CAUSAL_TRAINING_REQUIRES_CONTINUOUS_LABELS")
         labelled[key] = sample
-    observations = samples if history_observations is None else [
-        _validated_observation(sample) for sample in history_observations
-    ]
+    observations = (
+        samples
+        if history_observations is None
+        else [_validated_observation(sample) for sample in history_observations]
+    )
     if not observations or any(s.temporal_evidence is None for s in observations):
         raise ValueError("CAUSAL_TRAINING_SOURCE_PROVENANCE_REQUIRED")
-    for sample in sorted(observations, key=lambda s: (
-        s.temporal_evidence.stream_id, s.temporal_evidence.observed_at_unix_ms,
-    )):
+    for sample in sorted(
+        observations,
+        key=lambda s: (
+            s.temporal_evidence.stream_id,
+            s.temporal_evidence.observed_at_unix_ms,
+        ),
+    ):
         evidence = sample.temporal_evidence
         group = stream_groups.get(evidence.stream_id)
-        if (not isinstance(group, str) or not group.strip() or len(group) > 256
-                or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in group)):
+        if (
+            not isinstance(group, str)
+            or not group.strip()
+            or len(group) > 256
+            or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in group)
+        ):
             raise ValueError("CAUSAL_TRAINING_MISSION_GROUP_MISSING")
         group = group.strip()
         if sample.control_feature_contract_sha256 != CURRENT_POLICY_FEATURE_CONTRACT_SHA256:
@@ -287,13 +324,15 @@ def causal_examples(
         label = labelled.get(identity)
         if label is not None and any(
             getattr(sample, name) != getattr(label, name)
-            for name in LocalPolicyObservation.model_fields if name != "visual_features"
+            for name in LocalPolicyObservation.model_fields
+            if name != "visual_features"
         ):
             raise ValueError("CAUSAL_TRAINING_LABEL_OBSERVATION_MISMATCH")
         # Historical rows use numerical state only. Current visual features
         # remain attached to the actual labelled frame, not to another row.
-        independent = history.append(evidence, sample.state_features, sample.realtime_features,
-                                     sample.realtime_valid_mask)
+        independent = history.append(
+            evidence, sample.state_features, sample.realtime_features, sample.realtime_valid_mask
+        )
         if independent:
             if len(history.history.rows) == 1:
                 sources.clear()
@@ -304,7 +343,8 @@ def causal_examples(
         # Training warms history just like inference. Startup partial windows
         # cannot authorize flight and are not taught as ordinary motion.
         selected = label is not None and (
-            navigation_role is None or label.navigation_expert_role == navigation_role)
+            navigation_role is None or label.navigation_expert_role == navigation_role
+        )
         if history.ready and selected:
             # 所有观测仍先经过完整校验和历史推进；仅在确实输出训练窗口时
             # 复制二维数组，避免为暖机、断档及其他专家反复创建后立即丢弃的大列表。
@@ -333,23 +373,27 @@ def example_tensors(examples: list[CausalExample], visual_feature_count: int):
     for example in examples:
         _validated_observation(example.sample)
         current = control_history_row(
-            example.sample.state_features, example.sample.realtime_features,
+            example.sample.state_features,
+            example.sample.realtime_features,
             example.sample.realtime_valid_mask,
         )
-        if (not 4 <= expected_length <= 32 or len(example.history) != expected_length
-                or len(example.history_mask) != len(example.history)
-                or any(type(v) not in (int, float) or v not in (0., 1.)
-                       for v in example.history_mask)
-                or example.history_mask[-1] != 1.
-                or example.history_mask != sorted(example.history_mask)
-                or any(len(row) != CONTROL_HISTORY_WIDTH for row in example.history)
-                or tuple(example.history[-1][:-1]) != current
-                or any(not 0 <= row[-1] <= 1 for row in example.history)):
+        if (
+            not 4 <= expected_length <= 32
+            or len(example.history) != expected_length
+            or len(example.history_mask) != len(example.history)
+            or any(type(v) not in (int, float) or v not in (0.0, 1.0) for v in example.history_mask)
+            or example.history_mask[-1] != 1.0
+            or example.history_mask != sorted(example.history_mask)
+            or any(len(row) != CONTROL_HISTORY_WIDTH for row in example.history)
+            or tuple(example.history[-1][:-1]) != current
+            or any(not 0 <= row[-1] <= 1 for row in example.history)
+        ):
             raise ValueError("CAUSAL_TRAINING_HISTORY_CONTENT_MISMATCH")
         for row, valid in zip(example.history, example.history_mask, strict=True):
             mask_start = CONTROL_STATE_WIDTH + CONTROL_REALTIME_WIDTH
-            packed = control_history_row(row[:CONTROL_STATE_WIDTH],
-                                         row[CONTROL_STATE_WIDTH:mask_start], row[mask_start:-1])
+            packed = control_history_row(
+                row[:CONTROL_STATE_WIDTH], row[CONTROL_STATE_WIDTH:mask_start], row[mask_start:-1]
+            )
             if tuple(row[:-1]) != packed or (not valid and any(row)):
                 raise ValueError("CAUSAL_TRAINING_HISTORY_CONTENT_MISMATCH")
     if any(len(e.sample.visual_features) != visual_feature_count for e in examples):
@@ -358,7 +402,8 @@ def example_tensors(examples: list[CausalExample], visual_feature_count: int):
         [e.sample.state_features for e in examples],
         [e.sample.realtime_features for e in examples],
         [e.sample.realtime_valid_mask for e in examples],
-        [e.history for e in examples], [e.history_mask for e in examples],
+        [e.history for e in examples],
+        [e.history_mask for e in examples],
     )
     if visual_feature_count:
         columns += ([e.sample.visual_features for e in examples],)
@@ -388,22 +433,28 @@ def validate_learning_examples(examples: list[CausalExample], history_length: in
         sample = _validated_observation(example.sample)
         if not isinstance(sample, LocalPolicyTrainingSample):
             raise ValueError("CAUSAL_TRAINING_LABELS_REQUIRED")
-        if (sample.control_feature_contract_sha256 != CURRENT_POLICY_FEATURE_CONTRACT_SHA256
-                or sample.temporal_evidence is None or not isinstance(example.group_id, str)
-                or not example.group_id or example.group_id != example.group_id.strip()
-                or len(example.group_id) > 256
-                or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in example.group_id)
-                or len(example.history) != history_length
-                or example.history_mask != [1.] * history_length
-                or len(example.source_sha256) != history_length
-                or any(not isinstance(source, str) or re.fullmatch(r"[0-9a-f]{64}", source) is None
-                       for source in example.source_sha256)
-                or len(set(example.source_sha256)) != history_length
-                or example.source_sha256[-1] != sample.temporal_evidence.sample_sha256
-                or sample.target_action_index not in range(8, 12)
-                or len(sample.target_pilot_control) != 4
-                or any(sample.candidate_mask)
-                or any(v for row in sample.candidate_features for v in row)):
+        if (
+            sample.control_feature_contract_sha256 != CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+            or sample.temporal_evidence is None
+            or not isinstance(example.group_id, str)
+            or not example.group_id
+            or example.group_id != example.group_id.strip()
+            or len(example.group_id) > 256
+            or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in example.group_id)
+            or len(example.history) != history_length
+            or example.history_mask != [1.0] * history_length
+            or len(example.source_sha256) != history_length
+            or any(
+                not isinstance(source, str) or re.fullmatch(r"[0-9a-f]{64}", source) is None
+                for source in example.source_sha256
+            )
+            or len(set(example.source_sha256)) != history_length
+            or example.source_sha256[-1] != sample.temporal_evidence.sample_sha256
+            or sample.target_action_index not in range(8, 12)
+            or len(sample.target_pilot_control) != 4
+            or any(sample.candidate_mask)
+            or any(v for row in sample.candidate_features for v in row)
+        ):
             raise ValueError("CAUSAL_TRAINING_COMPLETE_CURRENT_WINDOWS_REQUIRED")
 
 
@@ -456,7 +507,7 @@ class FrozenCausalEvaluation:
         try:
             with torch.no_grad():
                 for start in range(0, len(self.target_modes), 256):
-                    _, scores, risk, axes = model(*(v[start:start + 256] for v in self.inputs))
+                    _, scores, risk, axes = model(*(v[start : start + 256] for v in self.inputs))
                     if any(not torch.isfinite(v).all() for v in (scores, risk, axes)):
                         raise ValueError("CAUSAL_EVALUATION_NONFINITE_OUTPUT")
                     predicted_modes.append(scores.argmax(dim=1))
@@ -470,24 +521,32 @@ class FrozenCausalEvaluation:
         for index, name in enumerate(MODES):
             selected = self.target_modes == index
             count = int(selected.sum())
-            by_mode[name] = {"count": count, "accuracy":
-                float((modes[selected] == index).float().mean()) if count else None}
+            by_mode[name] = {
+                "count": count,
+                "accuracy": float((modes[selected] == index).float().mean()) if count else None,
+            }
         by_axis = {}
         for index, name in enumerate(("forward", "right", "up", "yaw")):
             target = self.target_axes[:, index]
             by_axis[name] = {}
-            for sign, condition in (("positive", target > .01), ("negative", target < -.01),
-                                    ("neutral", target.abs() <= .01)):
+            for sign, condition in (
+                ("positive", target > 0.01),
+                ("negative", target < -0.01),
+                ("neutral", target.abs() <= 0.01),
+            ):
                 selected = moving & condition
                 count = int(selected.sum())
-                by_axis[name][sign] = {"count": count, "mae":
-                    float(error[selected, index].mean()) if count else None}
+                by_axis[name][sign] = {
+                    "count": count,
+                    "mae": float(error[selected, index].mean()) if count else None,
+                }
         metrics = {
             "validation_window_count": len(self.target_modes),
             "validation_groups": list(self.groups),
             "validation_mode_accuracy": float((modes == self.target_modes).float().mean()),
             "validation_moving_axis_mae": float(error[moving].mean()) if moving.any() else None,
-            "validation_by_mode": by_mode, "validation_by_axis": by_axis,
+            "validation_by_mode": by_mode,
+            "validation_by_axis": by_axis,
             "qualified_for_flight": False,
         }
         return metrics
@@ -507,10 +566,16 @@ class FrozenCausalEvaluation:
 # 输出：
 #   model：完成优化并处于评价模式的独立策略。
 #   metrics：训练损失、留出评价和来源统计，不授予飞行资格。
-def train_causal_policy(train, validation, config: CausalPolicyConfig, *,
-                       initial_policy: CausalPilotPolicy | None = None,
-                       initial_encoder: CausalPilotPolicy | None = None,
-                       regularization: CausalRegularization | None = None, device: str = 'cpu'):
+def train_causal_policy(
+    train,
+    validation,
+    config: CausalPolicyConfig,
+    *,
+    initial_policy: CausalPilotPolicy | None = None,
+    initial_encoder: CausalPilotPolicy | None = None,
+    regularization: CausalRegularization | None = None,
+    device: str = "cpu",
+):
     config = _validated_config(config)
     training_device = causal_training_device(device)
     regularization = validate_regularization(regularization, config.visual_feature_count)
@@ -532,14 +597,22 @@ def train_causal_policy(train, validation, config: CausalPolicyConfig, *,
     evaluation = FrozenCausalEvaluation.compile(validation, config)
     inputs = example_tensors(train, config.visual_feature_count)
     sample_weights = effective_sample_weights(
-        train, balance_groups=regularization.balance_mission_groups)
+        train, balance_groups=regularization.balance_mission_groups
+    )
     torch.manual_seed(config.seed)
     model = CausalPilotPolicy(config)
     if initial_policy is not None:
-        architecture_fields = ("history_length", "encoder_width", "recurrent_width", "head_width",
-                               "visual_feature_count")
-        if any(getattr(initial_policy.config, field) != getattr(config, field)
-               for field in architecture_fields):
+        architecture_fields = (
+            "history_length",
+            "encoder_width",
+            "recurrent_width",
+            "head_width",
+            "visual_feature_count",
+        )
+        if any(
+            getattr(initial_policy.config, field) != getattr(config, field)
+            for field in architecture_fields
+        ):
             raise ValueError("CAUSAL_REFINEMENT_ARCHITECTURE_MISMATCH")
         state = initial_policy.state_dict()
         if any(not torch.isfinite(value).all() for value in state.values()):
@@ -547,8 +620,9 @@ def train_causal_policy(train, validation, config: CausalPolicyConfig, *,
         # load_state_dict copies into distinct tensors. Refinement must never
         # modify the checkpoint/model retained for baseline comparison.
         model.load_state_dict(state, strict=True)
-    copied_encoder_keys = (initialize_sensor_encoder(model, initial_encoder)
-                           if initial_encoder is not None else [])
+    copied_encoder_keys = (
+        initialize_sensor_encoder(model, initial_encoder) if initial_encoder is not None else []
+    )
     # 先复制独立基座，再移动目标模型；不移动或修改调用方保留的原基座。
     model.to(training_device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=1e-5)
@@ -556,7 +630,7 @@ def train_causal_policy(train, validation, config: CausalPolicyConfig, *,
     axes = torch.tensor([e.sample.target_pilot_control for e in train], dtype=torch.float32)
     risks = torch.tensor([[e.sample.risk_target] for e in train], dtype=torch.float32)
     counts = torch.bincount(modes, minlength=4).clamp_min(1)
-    class_weights = (len(train) / (4 * counts)).clamp(.25, 16).to(training_device)
+    class_weights = (len(train) / (4 * counts)).clamp(0.25, 16).to(training_device)
     generator = torch.Generator().manual_seed(config.seed)
     dropout_generator = torch.Generator().manual_seed(config.seed ^ 0x5A17)
     losses = []
@@ -565,7 +639,8 @@ def train_causal_policy(train, validation, config: CausalPolicyConfig, *,
         for batch in order.split(config.batch_size):
             batch_inputs = tuple(value[batch] for value in inputs)
             batch_inputs = drop_visual_block(
-                batch_inputs, regularization.visual_block_dropout, dropout_generator)
+                batch_inputs, regularization.visual_block_dropout, dropout_generator
+            )
             # 顺序和视觉屏蔽始终使用 CPU 的固定随机流；仅本批数据上卡，
             # 不让整个历史语料随样本增长永久占满显存。
             batch_inputs = tuple(value.to(training_device) for value in batch_inputs)
@@ -574,25 +649,29 @@ def train_causal_policy(train, validation, config: CausalPolicyConfig, *,
             batch_risks = risks[batch].to(training_device)
             batch_weights = sample_weights[batch].to(training_device)
             _, logits, risk, control = model(*batch_inputs)
-            mode_loss = nn.functional.cross_entropy(logits, batch_modes, weight=class_weights,
-                                                    reduction="none")
+            mode_loss = nn.functional.cross_entropy(
+                logits, batch_modes, weight=class_weights, reduction="none"
+            )
             moving = batch_modes == 3
             axis_loss = (control - batch_axes).square().mean(dim=1)
             # Explicit neutral labels also teach stop magnitudes, but cannot
             # drown the active-axis control objective in long hold records.
-            axis_weight = torch.where(moving, 1., .1)
-            risk_loss = nn.functional.binary_cross_entropy(
-                risk, batch_risks, reduction="none"
-            )[:, 0]
-            loss = ((mode_loss + axis_weight * axis_loss + .5 * risk_loss)
-                    * batch_weights).sum() / batch_weights.sum()
+            axis_weight = torch.where(moving, 1.0, 0.1)
+            risk_loss = nn.functional.binary_cross_entropy(risk, batch_risks, reduction="none")[
+                :, 0
+            ]
+            loss = (
+                (mode_loss + axis_weight * axis_loss + 0.5 * risk_loss) * batch_weights
+            ).sum() / batch_weights.sum()
             # 在反向传播前拒绝数值异常，不能把非有限控制损失交给优化器。
             if not torch.isfinite(loss):
                 raise ValueError("CAUSAL_TRAINING_NONFINITE_LOSS")
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             nn.utils.clip_grad_norm_(
-                model.parameters(), config.gradient_norm, error_if_nonfinite=True,
+                model.parameters(),
+                config.gradient_norm,
+                error_if_nonfinite=True,
             )
             optimizer.step()
             if any(not torch.isfinite(value).all() for value in model.parameters()):
@@ -607,9 +686,15 @@ def train_causal_policy(train, validation, config: CausalPolicyConfig, *,
         **evaluation.evaluate(model),
         "training_window_count": len(train),
         "parameter_count": sum(p.numel() for p in model.parameters()),
-        "last_training_loss": losses[-1], "qualified_for_flight": False,
-        "initialization": ("existing-causal-policy" if initial_policy is not None else
-                           "transferred-sensor-encoder" if initial_encoder is not None else "random"),
+        "last_training_loss": losses[-1],
+        "qualified_for_flight": False,
+        "initialization": (
+            "existing-causal-policy"
+            if initial_policy is not None
+            else "transferred-sensor-encoder"
+            if initial_encoder is not None
+            else "random"
+        ),
         "transferred_encoder_state_keys": copied_encoder_keys,
         "training_groups": sorted({e.group_id for e in train}),
         "validation_groups": sorted({e.group_id for e in validation}),
@@ -630,10 +715,16 @@ def save_causal_checkpoint(model: CausalPilotPolicy, path: Path) -> None:
     if any(not torch.isfinite(value).all() for value in model.state_dict().values()):
         raise ValueError("CAUSAL_CHECKPOINT_WEIGHTS_NONFINITE")
     with path.open("xb") as handle:
-        torch.save({"architecture": "causal-gru-control", "config": config.model_dump(),
-                    "feature_contract_sha256": CURRENT_POLICY_FEATURE_CONTRACT_SHA256,
-                    "history_contract_sha256": CONTROL_HISTORY_CONTRACT_SHA256,
-                    "state_dict": model.state_dict()}, handle)
+        torch.save(
+            {
+                "architecture": "causal-gru-control",
+                "config": config.model_dump(),
+                "feature_contract_sha256": CURRENT_POLICY_FEATURE_CONTRACT_SHA256,
+                "history_contract_sha256": CONTROL_HISTORY_CONTRACT_SHA256,
+                "state_dict": model.state_dict(),
+            },
+            handle,
+        )
 
 
 # 功能：
@@ -645,18 +736,29 @@ def save_causal_checkpoint(model: CausalPilotPolicy, path: Path) -> None:
 def load_causal_checkpoint(path: Path | bytes) -> CausalPilotPolicy:
     # Callers that bind a receipt use the exact bytes they hash, not a second
     # pathname read that could load different weights during an update.
-    payload = torch.load(io.BytesIO(path) if isinstance(path, bytes) else path,
-                         map_location="cpu", weights_only=True)
-    if (not isinstance(payload, dict) or payload.get("architecture") != "causal-gru-control"
-            or payload.get("feature_contract_sha256") != CURRENT_POLICY_FEATURE_CONTRACT_SHA256
-            or payload.get("history_contract_sha256") != CONTROL_HISTORY_CONTRACT_SHA256):
+    payload = torch.load(
+        io.BytesIO(path) if isinstance(path, bytes) else path, map_location="cpu", weights_only=True
+    )
+    if (
+        not isinstance(payload, dict)
+        or payload.get("architecture") != "causal-gru-control"
+        or payload.get("feature_contract_sha256") != CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+        or payload.get("history_contract_sha256") != CONTROL_HISTORY_CONTRACT_SHA256
+    ):
         raise ValueError("CAUSAL_CHECKPOINT_IDENTITY_MISMATCH")
     config = CausalPolicyConfig.model_validate(payload.get("config"), strict=True)
     model = CausalPilotPolicy(config)
     state = payload.get("state_dict")
-    if (not isinstance(state, dict) or set(state) != set(model.state_dict())
-            or any(not isinstance(v, torch.Tensor) or v.dtype != torch.float32
-                   or not torch.isfinite(v).all() for v in state.values())):
+    if (
+        not isinstance(state, dict)
+        or set(state) != set(model.state_dict())
+        or any(
+            not isinstance(v, torch.Tensor)
+            or v.dtype != torch.float32
+            or not torch.isfinite(v).all()
+            for v in state.values()
+        )
+    ):
         raise ValueError("CAUSAL_CHECKPOINT_WEIGHTS_INVALID")
     model.load_state_dict(state, strict=True)
     model.eval()
@@ -680,13 +782,19 @@ def export_causal_policy(model: CausalPilotPolicy, path: Path) -> str:
     if any(not torch.isfinite(value).all() for value in model.state_dict().values()):
         raise ValueError("CAUSAL_EXPORT_WEIGHTS_NONFINITE")
     inputs = (
-        torch.zeros(1, CONTROL_STATE_WIDTH), torch.zeros(1, CONTROL_REALTIME_WIDTH),
+        torch.zeros(1, CONTROL_STATE_WIDTH),
+        torch.zeros(1, CONTROL_REALTIME_WIDTH),
         torch.ones(1, CONTROL_REALTIME_WIDTH),
         torch.zeros(1, config.history_length, CONTROL_HISTORY_WIDTH),
         torch.ones(1, config.history_length),
     )
-    names = ["state_features", "realtime_features", "realtime_valid_mask", "control_history",
-             "control_history_mask"]
+    names = [
+        "state_features",
+        "realtime_features",
+        "realtime_valid_mask",
+        "control_history",
+        "control_history_mask",
+    ]
     if config.visual_feature_count:
         inputs += (torch.zeros(1, config.visual_feature_count),)
         names.append("visual_features")
@@ -699,15 +807,20 @@ def export_causal_policy(model: CausalPilotPolicy, path: Path) -> str:
             if any(not torch.isfinite(value).all() for value in model(*inputs)):
                 raise ValueError("CAUSAL_EXPORT_OUTPUT_NONFINITE")
         torch.onnx.export(
-            model, inputs, buffer, input_names=names,
+            model,
+            inputs,
+            buffer,
+            input_names=names,
             output_names=["candidate_scores", "action_scores", "risk_score", "pilot_control"],
-            opset_version=17, dynamo=False,
+            opset_version=17,
+            dynamo=False,
         )
     finally:
         model.train(was_training)
     graph = onnx.load_model_from_string(buffer.getvalue())
     for name, value in {
-        "architecture": "causal-gru-control", "history_length": str(config.history_length),
+        "architecture": "causal-gru-control",
+        "history_length": str(config.history_length),
         "feature_contract_sha256": CURRENT_POLICY_FEATURE_CONTRACT_SHA256,
         "history_contract_sha256": CONTROL_HISTORY_CONTRACT_SHA256,
         "config_sha256": sha256_json(config),

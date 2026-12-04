@@ -9,7 +9,7 @@ from torch import nn
 
 from ..heading_context import HEADING_CONTEXT_SHA256
 
-ARCHITECTURE = 'circular-context-heading-v1'
+ARCHITECTURE = "circular-context-heading-v1"
 
 
 # 功能：
@@ -21,8 +21,19 @@ ARCHITECTURE = 'circular-context-heading-v1'
 def circular_heading(geometry):
     parts = []
     for start in (0, 3):
-        angle, distance, valid = geometry[..., start:start+1], geometry[..., start+1:start+2], geometry[..., start+2:start+3]
-        parts.extend((torch.sin(angle*math.pi)*valid*3., torch.cos(angle*math.pi)*valid, distance, valid))
+        angle, distance, valid = (
+            geometry[..., start : start + 1],
+            geometry[..., start + 1 : start + 2],
+            geometry[..., start + 2 : start + 3],
+        )
+        parts.extend(
+            (
+                torch.sin(angle * math.pi) * valid * 3.0,
+                torch.cos(angle * math.pi) * valid,
+                distance,
+                valid,
+            )
+        )
     circular = torch.cat((*parts, geometry[..., 6:8]), dim=-1)
     return circular
 
@@ -39,10 +50,16 @@ class StableHeadingPolicy(nn.Module):
     def __init__(self, *, use_context: bool):
         super().__init__()
         if type(use_context) is not bool:
-            raise ValueError('HEADING_STABILITY_CONTEXT_FLAG_INVALID')
+            raise ValueError("HEADING_STABILITY_CONTEXT_FLAG_INVALID")
         self.use_context = use_context
-        self.network = nn.Sequential(nn.Linear(27 if use_context else 10, 48), nn.SiLU(),
-            nn.Linear(48, 32), nn.SiLU(), nn.Linear(32, 1), nn.Tanh())
+        self.network = nn.Sequential(
+            nn.Linear(27 if use_context else 10, 48),
+            nn.SiLU(),
+            nn.Linear(48, 32),
+            nn.SiLU(),
+            nn.Linear(32, 1),
+            nn.Tanh(),
+        )
 
     # 功能：
     #   从同源当前和严格过去的输入计算连续偏航，输出采用显式数值限幅。
@@ -57,7 +74,7 @@ class StableHeadingPolicy(nn.Module):
             inputs = torch.cat((current, features[:, 8:13], history, features[:, 21:23]), dim=1)
         else:
             inputs = current
-        yaw_axis = torch.clamp(self.network(inputs), -1., 1.)
+        yaw_axis = torch.clamp(self.network(inputs), -1.0, 1.0)
         return yaw_axis
 
 
@@ -82,21 +99,24 @@ def reflect_context(features, targets):
 #   noisy：当前共同旋转、历史半相关旋转的独立输入。
 def perturb_context(features, delta):
     noisy = features.clone()
-    for angle, valid, correlation in ((0, 2, 1.), (3, 5, 1.), (13, 15, .5), (16, 18, .5)):
-        noisy[:, angle:angle+1] = (torch.remainder(features[:, angle:angle+1] + delta*correlation + 1., 2.) - 1.) * features[:, valid:valid+1]
+    for angle, valid, correlation in ((0, 2, 1.0), (3, 5, 1.0), (13, 15, 0.5), (16, 18, 0.5)):
+        noisy[:, angle : angle + 1] = (
+            torch.remainder(features[:, angle : angle + 1] + delta * correlation + 1.0, 2.0) - 1.0
+        ) * features[:, valid : valid + 1]
     return noisy
 
 
 # 功能：
 #   对真实相邻窗口匹配动作变化而不是强迫不动，保留示范中的必要转向和制动。
 # 输入：
-#   current、previous：相邻窗口预测；target、previous_target：对应原执行标签；valid：同源连续窗口掩码。
+#   current、previous：相邻窗口预测；target、previous_target：对应原执行标签；
+#   valid：同源连续窗口掩码。
 # 输出：
 #   loss：有效窗口的动作增量误差，无有效窗口时为可微零值。
 def temporal_delta_loss(current, previous, target, previous_target, valid):
-    errors = ((current-previous)-(target-previous_target)).square()[:, 0]
+    errors = ((current - previous) - (target - previous_target)).square()[:, 0]
     weights = valid.to(errors.dtype)
-    loss = (errors*weights).sum()/weights.sum().clamp_min(1.)
+    loss = (errors * weights).sum() / weights.sum().clamp_min(1.0)
     return loss
 
 
@@ -106,27 +126,55 @@ def temporal_delta_loss(current, previous, target, previous_target, valid):
 #   content：调用方已校验摘要的检查点字节；plan_sha256、data_sha256：预期训练计划和数据摘要。
 # 输出：
 #   model：CPU 评价模式的时序偏航候选。
-def load_stable_heading_policy(content: bytes, *, plan_sha256: str, data_sha256: str) -> StableHeadingPolicy:
-    if type(content) is not bytes or not 0 < len(content) <= 1024*1024:
-        raise ValueError('STABILITY_CHECKPOINT_SIZE_INVALID')
-    if any(type(value) is not str or re.fullmatch('[0-9a-f]{64}', value) is None for value in (plan_sha256, data_sha256)):
-        raise ValueError('STABILITY_CHECKPOINT_IDENTITY_INVALID')
-    payload = torch.load(io.BytesIO(content), weights_only=True, map_location='cpu')
-    expected_keys = {'architecture', 'feature_contract_sha256', 'plan_sha256', 'data_sha256',
-                     'use_context', 'yaw_limit_dps', 'state_dict', 'qualified_for_flight'}
-    if (type(payload) is not dict or set(payload) != expected_keys
-            or payload['architecture'] != ARCHITECTURE or payload['feature_contract_sha256'] != HEADING_CONTEXT_SHA256
-            or payload['plan_sha256'] != plan_sha256 or payload['data_sha256'] != data_sha256
-            or type(payload['use_context']) is not bool or type(payload['yaw_limit_dps']) is not float
-            or payload['yaw_limit_dps'] != 20. or payload['qualified_for_flight'] is not False):
-        raise ValueError('STABILITY_CHECKPOINT_CONTRACT_MISMATCH')
-    model = StableHeadingPolicy(use_context=payload['use_context'])
-    state, expected = payload['state_dict'], model.state_dict()
-    if (type(state) is not dict or set(state) != set(expected)
-            or any(type(value) is not torch.Tensor or value.layout != torch.strided or value.dtype != torch.float32
-                   or value.shape != expected[key].shape or not torch.isfinite(value).all()
-                   for key, value in state.items())):
-        raise ValueError('STABILITY_CHECKPOINT_WEIGHTS_INVALID')
+def load_stable_heading_policy(
+    content: bytes, *, plan_sha256: str, data_sha256: str
+) -> StableHeadingPolicy:
+    if type(content) is not bytes or not 0 < len(content) <= 1024 * 1024:
+        raise ValueError("STABILITY_CHECKPOINT_SIZE_INVALID")
+    if any(
+        type(value) is not str or re.fullmatch("[0-9a-f]{64}", value) is None
+        for value in (plan_sha256, data_sha256)
+    ):
+        raise ValueError("STABILITY_CHECKPOINT_IDENTITY_INVALID")
+    payload = torch.load(io.BytesIO(content), weights_only=True, map_location="cpu")
+    expected_keys = {
+        "architecture",
+        "feature_contract_sha256",
+        "plan_sha256",
+        "data_sha256",
+        "use_context",
+        "yaw_limit_dps",
+        "state_dict",
+        "qualified_for_flight",
+    }
+    if (
+        type(payload) is not dict
+        or set(payload) != expected_keys
+        or payload["architecture"] != ARCHITECTURE
+        or payload["feature_contract_sha256"] != HEADING_CONTEXT_SHA256
+        or payload["plan_sha256"] != plan_sha256
+        or payload["data_sha256"] != data_sha256
+        or type(payload["use_context"]) is not bool
+        or type(payload["yaw_limit_dps"]) is not float
+        or payload["yaw_limit_dps"] != 20.0
+        or payload["qualified_for_flight"] is not False
+    ):
+        raise ValueError("STABILITY_CHECKPOINT_CONTRACT_MISMATCH")
+    model = StableHeadingPolicy(use_context=payload["use_context"])
+    state, expected = payload["state_dict"], model.state_dict()
+    if (
+        type(state) is not dict
+        or set(state) != set(expected)
+        or any(
+            type(value) is not torch.Tensor
+            or value.layout != torch.strided
+            or value.dtype != torch.float32
+            or value.shape != expected[key].shape
+            or not torch.isfinite(value).all()
+            for key, value in state.items()
+        )
+    ):
+        raise ValueError("STABILITY_CHECKPOINT_WEIGHTS_INVALID")
     model.load_state_dict(state, strict=True)
     model.eval()
     return model

@@ -22,14 +22,14 @@ from dronedream_agent_core.asset_packages import (
     DDPkgManifest,
     InspectedDDPkg,
 )
-from dronedream_agent_core.asset_pair_qualification import (
-    AssetPairQualificationJob,
-    AssetPairQualificationReceipt,
-)
 from dronedream_agent_core.contracts import (
     MissionAssetPairQualificationBinding,
 )
 from dronedream_agent_core.model_harness.boundary import ModelHarnessExecutionAuthority
+from dronedream_agent_core.pair_qualification import (
+    AssetPairQualificationJob,
+    AssetPairQualificationReceipt,
+)
 from dronedream_agent_core.plugin_contracts import (
     PluginGovernancePolicy,
     PluginManifest,
@@ -122,9 +122,7 @@ def _preserve_corrupt_database(
 def _open_database(root: Path) -> sqlite3.Connection:
     database_path = root / _DATABASE_NAME
     if not database_path.exists():
-        orphaned_sidecars = [
-            root / name for name in _DATABASE_FILES[1:] if (root / name).exists()
-        ]
+        orphaned_sidecars = [root / name for name in _DATABASE_FILES[1:] if (root / name).exists()]
         if orphaned_sidecars:
             _preserve_corrupt_database(root, "SQLITE_ORPHANED_SIDECARS")
         return sqlite3.connect(database_path, check_same_thread=False)
@@ -137,16 +135,12 @@ def _open_database(root: Path) -> sqlite3.Connection:
         inspection.close()
         if not _is_database_corruption(error):
             raise
-        _preserve_corrupt_database(
-            root, "SQLITE_DATABASE_CORRUPT", snapshots=snapshots
-        )
+        _preserve_corrupt_database(root, "SQLITE_DATABASE_CORRUPT", snapshots=snapshots)
         return sqlite3.connect(database_path, check_same_thread=False)
     inspection.close()
     if result == [("ok",)]:
         return sqlite3.connect(database_path, check_same_thread=False)
-    _preserve_corrupt_database(
-        root, "SQLITE_INTEGRITY_CHECK_FAILED", snapshots=snapshots
-    )
+    _preserve_corrupt_database(root, "SQLITE_INTEGRITY_CHECK_FAILED", snapshots=snapshots)
     return sqlite3.connect(database_path, check_same_thread=False)
 
 
@@ -649,8 +643,7 @@ class AppStore:
             value = relocated(row["bundle_root"], suffix, self.root / suffix)
             if value is not None:
                 self._connection.execute(
-                    "UPDATE asset_versions SET bundle_root=? "
-                    "WHERE asset_id=? AND content_sha256=?",
+                    "UPDATE asset_versions SET bundle_root=? WHERE asset_id=? AND content_sha256=?",
                     (value, str(row["asset_id"]), str(row["content_sha256"])),
                 )
 
@@ -662,9 +655,7 @@ class AppStore:
             if not source.name.casefold().startswith("source."):
                 continue
             suffix = Path("asset-quarantine") / str(row["job_id"]) / source.name
-            value = relocated(
-                row["source_path"], suffix, self.root / suffix, file_required=True
-            )
+            value = relocated(row["source_path"], suffix, self.root / suffix, file_required=True)
             if value is not None:
                 self._connection.execute(
                     "UPDATE asset_import_jobs SET source_path=? WHERE job_id=?",
@@ -687,8 +678,7 @@ class AppStore:
                 value = relocated(row["workspace_root"], suffix, self.root / suffix)
                 if value is not None:
                     self._connection.execute(
-                        "UPDATE asset_pair_qualification_jobs SET workspace_root=? "
-                        "WHERE job_id=?",
+                        "UPDATE asset_pair_qualification_jobs SET workspace_root=? WHERE job_id=?",
                         (value, job.job_id),
                     )
                     break
@@ -712,12 +702,7 @@ class AppStore:
                 ).fetchone()
                 if version is None:
                     continue
-                suffix = (
-                    Path("asset-versions")
-                    / str(version["kind"])
-                    / asset_id
-                    / content_sha256
-                )
+                suffix = Path("asset-versions") / str(version["kind"]) / asset_id / content_sha256
                 value = relocated(row[column], suffix, self.root / suffix)
                 if value is not None:
                     self._connection.execute(
@@ -731,15 +716,12 @@ class AppStore:
         ).fetchall():
             local_path = Path(str(row["local_path"]))
             expected_name = (
-                str(row["attachment_id"])
-                + Path(str(row["display_name"])).suffix.lower()
+                str(row["attachment_id"]) + Path(str(row["display_name"])).suffix.lower()
             )
             if local_path.name != expected_name:
                 continue
             suffix = Path("attachments") / str(row["thread_id"]) / expected_name
-            value = relocated(
-                row["local_path"], suffix, self.root / suffix, file_required=True
-            )
+            value = relocated(row["local_path"], suffix, self.root / suffix, file_required=True)
             if value is not None:
                 self._connection.execute(
                     "UPDATE attachments SET local_path=? WHERE attachment_id=?",
@@ -748,8 +730,7 @@ class AppStore:
 
         # External plugin versions use one immutable plugins/<id>/<version> directory.
         for row in self._connection.execute(
-            "SELECT plugin_id,version,bundle_root FROM plugin_versions "
-            "WHERE bundle_root != ''"
+            "SELECT plugin_id,version,bundle_root FROM plugin_versions WHERE bundle_root != ''"
         ).fetchall():
             suffix = Path("plugins") / str(row["plugin_id"]) / str(row["version"])
             value = relocated(row["bundle_root"], suffix, self.root / suffix)

@@ -20,9 +20,9 @@ setup(
     entry_points={
         # 三个入口各自负责真实观测、动作服务及安全中止桥接，不能用探针替代产品入口。
         "console_scripts": [
-            "gazebo_pose_observer = dronedream_agent_ros.gazebo_pose_observer:main",
-            "domain_action_server = dronedream_agent_ros.domain_action_server:main",
-            "safety_event_guard = dronedream_agent_ros.safety_event_guard:main",
+            "gazebo_pose_observer = dronedream_agent_ros.pose_observer:main",
+            "domain_action_server = dronedream_agent_ros.action_server:main",
+            "safety_event_guard = dronedream_agent_ros.safety_guard:main",
         ],
     },
 )

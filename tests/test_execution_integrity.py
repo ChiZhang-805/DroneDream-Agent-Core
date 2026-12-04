@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from test_execution_runtime_action_receipts import _prepared_with_one_runtime_action
+from test_execution_receipts import _prepared_with_one_runtime_action
 
 from dronedream_agent_core import execution
 from dronedream_agent_core.context import ContextStore
@@ -321,27 +321,26 @@ def test_completion_port_records_before_validation_and_always_closes(tmp_path, m
         context.close()
 
 
-def test_completion_model_outage_cannot_veto_deterministic_success():
+def test_completion_model_outage_keeps_execution_facts_but_cannot_confirm_goal():
     artifact = {"deterministic_success": True, "runtime_status": "verified"}
     completion = execution._deterministic_completion_fallback(
         artifact=artifact,
         deterministic_success=True,
         error=TimeoutError("provider unavailable"),
     )
-    assert completion.artifact.accepted is True
-    assert completion.artifact.issue_codes == []
+    assert completion.artifact.accepted is False
+    assert completion.artifact.issue_codes == ["COMPLETION_REVIEW_UNAVAILABLE"]
+    assert artifact["deterministic_success"] is True
     assert completion.record.provider == "runtime-policy"
     assert completion.record.model == "deterministic-completion-fallback"
     assert completion.record.input_sha256 == sha256_json(artifact)
     assert completion.record.output_sha256 == sha256_json(completion.artifact)
 
 
-# 功能：完成模型是咨询者；它不能否决固定运行门控的成功，也不能接受固定门控的失败。
-# 输入：分别与固定结果相矛盾的结构化模型结论。
-# 输出：返回摘要绑定的确定性结论，并把原始矛盾输出留在证据链中。
+# 功能：模型异议保留；模型接受不能绕过实际失败，物理事实与任务确认分开。
 @pytest.mark.parametrize(
     ("deterministic_success", "advisory_accepts"),
-    [(True, False), (False, True)],
+    [(True, False), (False, True), (True, True), (False, False)],
 )
 def test_completion_model_cannot_override_deterministic_gates(
     tmp_path, deterministic_success, advisory_accepts
@@ -364,10 +363,13 @@ def test_completion_model_cannot_override_deterministic_gates(
         chain=chain,
     )
 
-    assert effective.artifact.accepted is deterministic_success
-    assert effective.record.provider == "runtime-policy"
+    assert effective.artifact.accepted is (deterministic_success and advisory_accepts)
     assert effective.record.output_sha256 == sha256_json(effective.artifact)
-    assert chain.read()[-1].event_type == "runtime.completion_verifier.deterministic-override"
+    if not deterministic_success and advisory_accepts:
+        assert effective.record.provider == "runtime-policy"
+        assert chain.read()[-1].event_type == "runtime.completion_verifier.deterministic-override"
+    else:
+        assert effective is completion
 
 
 class _Worker:
@@ -425,7 +427,7 @@ def _exercise_failed_execution_and_reverification(tmp_path, prepared, context, m
         Px4GazeboMeasurements,
         Px4GazeboRunEvidence,
     )
-    from dronedream_agent_core.runtime_control_io import publish_runtime_json
+    from dronedream_agent_core.control_files import publish_runtime_json
 
     package = tmp_path / "prepared"
     # 执行入口按已落盘任务包计算摘要；准备器内存对象的未设置默认字段不是同一摘要域。
@@ -473,6 +475,9 @@ def _exercise_failed_execution_and_reverification(tmp_path, prepared, context, m
     assert result.status == "failed"
     assert not result.completion_assessment.accepted
     assert result.completion_assessment.issue_codes == ["DETERMINISTIC_RUNTIME_GATES_FAILED"]
+    assert result.mission_outcome.execution_requirements_met is False
+    assert result.mission_outcome.goal_status == "unconfirmed"
+    assert result.mission_outcome.model_review == "accepted"
     originals = {path: path.read_bytes() for path in run_dir.rglob("*") if path.is_file()}
     reviewed = execution.reverify_prepared_run(
         prepared_path=package / "prepared-mission.json",

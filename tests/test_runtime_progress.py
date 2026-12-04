@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from test_runtime_commands import _load_executor
 from test_runtime_follow import _modules
-from test_runtime_replan_boundaries import _mode_inputs
+from test_runtime_replan import _mode_inputs
 
 from dronedream_agent_core.contracts import Px4TrackPoint, RuntimeTrackProgress, WorldTrackPoint
 from dronedream_agent_core.hashing import sha256_json

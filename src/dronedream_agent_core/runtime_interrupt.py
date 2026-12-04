@@ -14,7 +14,6 @@ from .contracts import (
     MapCatalog,
     ModelCallRecord,
     PreparedMission,
-    RuntimeActionExecutionReceipt,
     RuntimeAmendmentDirective,
     RuntimeAuthorizedCommand,
     RuntimeCommandAdoption,
@@ -28,17 +27,17 @@ from .contracts import (
     RuntimeUserMessage,
     VehicleAsset,
 )
+from .control_files import (
+    MAX_RUNTIME_REPLACEMENT_BYTES,
+    publish_runtime_json,
+    read_runtime_object,
+)
 from .extensions import ExtensionExecutionError
 from .hashing import sha256_json
 from .model_harness.model_port import ProviderName, StructuredModelPort
 from .plugin_api import ToolEnvironment, build_snapshot_tool_registry
 from .prompts import RUNTIME_MESSAGE_CLASSIFIER
 from .runtime_commands import RuntimeCommandError, build_runtime_command
-from .runtime_control_io import (
-    MAX_RUNTIME_REPLACEMENT_BYTES,
-    publish_runtime_json,
-    read_runtime_object,
-)
 from .runtime_language import affirmative_phrase_present
 from .runtime_plugins import (
     all_required_gates_passed,
@@ -87,9 +86,7 @@ def _runtime_route_planner_catalog(
         {
             "tool_id": str(item["tool_id"]),
             "algorithm": item["routing_metadata"].get("algorithm", "unspecified"),
-            "objective_profile": item["routing_metadata"].get(
-                "objective_profile", "unspecified"
-            ),
+            "objective_profile": item["routing_metadata"].get("objective_profile", "unspecified"),
             "best_for": list(item["routing_metadata"].get("best_for", [])),
             "tradeoffs": list(item["routing_metadata"].get("tradeoffs", [])),
         }
@@ -113,14 +110,10 @@ def _validate_runtime_route_planner_selection(
 ) -> None:
     available = {str(item["tool_id"]) for item in catalog}
     unavailable = [
-        tool_id
-        for tool_id in classification.route_planner_tool_ids
-        if tool_id not in available
+        tool_id for tool_id in classification.route_planner_tool_ids if tool_id not in available
     ]
     if unavailable:
-        raise RuntimeMessageRejected(
-            f"RUNTIME_ROUTE_PLANNER_UNAVAILABLE:{','.join(unavailable)}"
-        )
+        raise RuntimeMessageRejected(f"RUNTIME_ROUTE_PLANNER_UNAVAILABLE:{','.join(unavailable)}")
 
 
 # 功能：
@@ -138,7 +131,9 @@ def _runtime_adoption_gates(
     session: RuntimeControlSession,
 ) -> dict[str, bool]:
     gates = replacement_adoption_gates(
-        adoption=adoption, replacement=replacement, execution_id=session.execution_id,
+        adoption=adoption,
+        replacement=replacement,
+        execution_id=session.execution_id,
     )
     return gates
 
@@ -147,23 +142,32 @@ def _runtime_adoption_gates(
 #   从当前运行目录的结构化动作回执收集已接受步骤，拒绝错误状态、问题码或不全真的门控。
 # 输入：
 #   run_dir：调用方确定的本次运行证据根目录。
+#   prepared：当前已冻结任务包；回执须绑定原合同或已采纳的执行修订。
 # 输出：
-#   accepted：实际读取并校验的已接受步骤标识集合。
-def _accepted_runtime_action_step_ids(run_dir: Path) -> set[str]:
+#   progress：仍有效的完成步骤及任务标识，包含已采纳修订中的历史完成任务。
+def _accepted_runtime_action_progress(
+    run_dir: Path,
+    prepared: PreparedMission,
+) -> tuple[set[str], set[str]]:
+    from .execution import PreparedMissionBindingError, _load_runtime_action_receipts
+
     accepted: set[str] = set()
-    receipt_dir = run_dir / "runtime-actions" / "receipts"
-    for path in sorted(receipt_dir.glob("*.receipt.json")):
-        try:
-            receipt = RuntimeActionExecutionReceipt.model_validate(
-                read_runtime_object(path)
-            )
-        except (OSError, ValueError) as error:
-            raise RuntimeMessageRejected(f"RUNTIME_ACTION_RECEIPT_INVALID:{path.name}") from error
-        if (receipt.status != "accepted" or receipt.issue_codes
-                or not all_required_gates_passed(receipt.deterministic_gates)):
+    completed_tasks: set[str] = set()
+    try:
+        receipts, expected = _load_runtime_action_receipts(prepared, run_dir)
+    except (OSError, ValueError, PreparedMissionBindingError) as error:
+        raise RuntimeMessageRejected(f"RUNTIME_ACTION_RECEIPT_INVALID:{error}") from error
+    for receipt in receipts:
+        if (
+            receipt.status != "accepted"
+            or receipt.issue_codes
+            or not all_required_gates_passed(receipt.deterministic_gates)
+        ):
             raise RuntimeMessageRejected(f"RUNTIME_ACTION_RECEIPT_REJECTED:{receipt.step_id}")
-        accepted.add(receipt.step_id)
-    return accepted
+        if receipt.step_id in expected:
+            accepted.add(receipt.step_id)
+            completed_tasks.add(receipt.task_id)
+    return accepted, completed_tasks
 
 
 # 功能：
@@ -203,7 +207,9 @@ def _runtime_command_adoption_gates(
 def _atomic_json(path: Path, payload: object, *, replace_existing: bool = True) -> None:
     if isinstance(payload, RuntimeReplacementTrack):
         publish_runtime_json(
-            path, payload, replace_existing=replace_existing,
+            path,
+            payload,
+            replace_existing=replace_existing,
             maximum_bytes=MAX_RUNTIME_REPLACEMENT_BYTES,
         )
     else:
@@ -322,7 +328,9 @@ def submit_runtime_message(*, control_dir: Path, text: str) -> RuntimeUserMessag
         submitted_at=datetime.now(UTC),
     )
     _atomic_json(
-        control_dir / "inbox" / f"{message.message_id}.json", message, replace_existing=False,
+        control_dir / "inbox" / f"{message.message_id}.json",
+        message,
+        replace_existing=False,
     )
     return message
 
@@ -388,7 +396,8 @@ def _hold_acknowledgement_gates(message, acknowledgement) -> dict[str, bool]:
         "execution_id_matches_ack": message.execution_id == acknowledgement.execution_id,
         "side_effects_inhibited": acknowledgement.side_effects_inhibited is True,
         "hold_deterministic_gates_passed": all_required_gates_passed(
-            acknowledgement.deterministic_gates),
+            acknowledgement.deterministic_gates
+        ),
     }
     return gates
 
@@ -612,8 +621,10 @@ class RuntimeInterruptionCoordinator:
     # 输出：
     #   None：不返回业务数据。
     def stop(self, timeout_seconds: float) -> None:
-        if (type(timeout_seconds) not in (int, float)
-                or not 0 < timeout_seconds <= threading.TIMEOUT_MAX):
+        if (
+            type(timeout_seconds) not in (int, float)
+            or not 0 < timeout_seconds <= threading.TIMEOUT_MAX
+        ):
             raise ValueError("runtime interruption stop timeout invalid")
         deadline = time.monotonic() + timeout_seconds
         self._stop.set()
@@ -639,7 +650,11 @@ class RuntimeInterruptionCoordinator:
     # 输出：
     #   published：已成功发布时为真；本协调器或对应会话已停止时为假。
     def _publish_if_active(
-        self, path: Path, payload: object, *, expected_replacement: RuntimeReplacementTrack | None,
+        self,
+        path: Path,
+        payload: object,
+        *,
+        expected_replacement: RuntimeReplacementTrack | None,
     ) -> bool:
         published = False
         with self._publication_lock:
@@ -652,9 +667,13 @@ class RuntimeInterruptionCoordinator:
                 return published
             if session != self.session:
                 raise RuntimeMessageRejected("RUNTIME_CONTROL_SESSION_CHANGED")
-            if load_active_replacement(
-                self.control_dir, execution_id=self.session.execution_id,
-            ) != expected_replacement:
+            if (
+                load_active_replacement(
+                    self.control_dir,
+                    execution_id=self.session.execution_id,
+                )
+                != expected_replacement
+            ):
                 raise RuntimeMessageRejected("RUNTIME_ACTIVE_REVISION_CHANGED")
             # 这个锁协调本进程的停止与发布，不替代执行器对跨进程身份和采纳摘要的检查。
             _atomic_json(path, payload, replace_existing=False)
@@ -691,7 +710,8 @@ class RuntimeInterruptionCoordinator:
                         adoption_value = read_runtime_object(adoption_path, maximum_bytes=65_536)
                         replacement = RuntimeReplacementTrack.model_validate(
                             read_runtime_object(
-                                replacement_path, maximum_bytes=MAX_RUNTIME_REPLACEMENT_BYTES,
+                                replacement_path,
+                                maximum_bytes=MAX_RUNTIME_REPLACEMENT_BYTES,
                             )
                         )
                         adoption_gates = _runtime_adoption_gates(
@@ -731,9 +751,7 @@ class RuntimeInterruptionCoordinator:
                     message_path = self.control_dir / "claimed" / f"{message_id}.json"
                     if not message_path.is_file():
                         continue
-                    message = RuntimeUserMessage.model_validate(
-                        read_runtime_object(message_path)
-                    )
+                    message = RuntimeUserMessage.model_validate(read_runtime_object(message_path))
                     acknowledgement = RuntimeHoldAcknowledgement.model_validate(
                         read_runtime_object(ack_path)
                     )
@@ -752,7 +770,8 @@ class RuntimeInterruptionCoordinator:
                     if not all(_hold_acknowledgement_gates(message, acknowledgement).values()):
                         raise RuntimeMessageRejected("RUNTIME_STABLE_HOLD_ACKNOWLEDGEMENT_INVALID")
                     active_replacement = load_active_replacement(
-                        self.control_dir, execution_id=self.session.execution_id,
+                        self.control_dir,
+                        execution_id=self.session.execution_id,
                     )
                     current_task_graph = (
                         active_replacement.revised_task_graph
@@ -761,7 +780,8 @@ class RuntimeInterruptionCoordinator:
                         else self.prepared.task_graph
                     )
                     current_track = (
-                        active_replacement.track if active_replacement is not None
+                        active_replacement.track
+                        if active_replacement is not None
                         else self.prepared.px4_track
                     )
                     lifecycle_context.lifecycle.set_execution_state(
@@ -790,32 +810,35 @@ class RuntimeInterruptionCoordinator:
                         else list(self.prepared.semantic_plan.route_planner_tool_ids)
                     )
                     model_input = {
-                            "runtime_user_message": message.model_dump(mode="json"),
-                            "stable_hold_acknowledgement": acknowledgement.model_dump(mode="json"),
-                            "mission_contract": self.prepared.contract.model_dump(mode="json"),
-                            "current_task_graph": current_task_graph.model_dump(mode="json"),
-                            "prepared_plan_revision": self.prepared.plan.revision,
-                            "current_replacement_sequence": (
-                                active_replacement.replacement_sequence
-                                if active_replacement is not None else 0
-                            ),
-                            "current_execution_track_sha256": sha256_json(current_track),
-                            "available_route_planners": route_planner_catalog,
-                            "current_route_planner_tool_ids": current_route_planner_tool_ids,
-                            "current_target_node": (
-                                active_replacement.target_node if active_replacement is not None
-                                else self.prepared.contract.target_node
-                            ),
-                            "current_return_node": (
-                                active_replacement.return_node if active_replacement is not None
-                                else self.prepared.contract.return_node
-                            ),
-                            "immutable_rules": [
-                                "The old plan is frozen before this model call.",
-                                "The model has no actuator or continuation authority.",
-                                "A destination or motion change requires a new plan revision.",
-                            ],
-                        }
+                        "runtime_user_message": message.model_dump(mode="json"),
+                        "stable_hold_acknowledgement": acknowledgement.model_dump(mode="json"),
+                        "mission_contract": self.prepared.contract.model_dump(mode="json"),
+                        "current_task_graph": current_task_graph.model_dump(mode="json"),
+                        "prepared_plan_revision": self.prepared.plan.revision,
+                        "current_replacement_sequence": (
+                            active_replacement.replacement_sequence
+                            if active_replacement is not None
+                            else 0
+                        ),
+                        "current_execution_track_sha256": sha256_json(current_track),
+                        "available_route_planners": route_planner_catalog,
+                        "current_route_planner_tool_ids": current_route_planner_tool_ids,
+                        "current_target_node": (
+                            active_replacement.target_node
+                            if active_replacement is not None
+                            else self.prepared.contract.target_node
+                        ),
+                        "current_return_node": (
+                            active_replacement.return_node
+                            if active_replacement is not None
+                            else self.prepared.contract.return_node
+                        ),
+                        "immutable_rules": [
+                            "The old plan is frozen before this model call.",
+                            "The model has no actuator or continuation authority.",
+                            "A destination or motion change requires a new plan revision.",
+                        ],
+                    }
                     try:
                         if self.port is None:
                             raise self._port_init_error or RuntimeError(
@@ -838,9 +861,7 @@ class RuntimeInterruptionCoordinator:
                             message_kind="informational",
                             requested_action="resume",
                             requires_plan_revision=False,
-                            summary=(
-                                "运行改令模型暂不可用；保持已确认任务并继续局部纠偏飞行。"
-                            ),
+                            summary=("运行改令模型暂不可用；保持已确认任务并继续局部纠偏飞行。"),
                         )
                         decision = RuntimeInterruptionDecision(
                             message_sha256=sha256_json(message),
@@ -954,7 +975,8 @@ class RuntimeInterruptionCoordinator:
                         amendment_directive=directive,
                     )
                     if not self._publish_if_active(
-                        self.control_dir / "decisions" / f"{message_id}.json", decision,
+                        self.control_dir / "decisions" / f"{message_id}.json",
+                        decision,
                         expected_replacement=active_replacement,
                     ):
                         return
@@ -968,7 +990,8 @@ class RuntimeInterruptionCoordinator:
                             )
                             if not self._publish_if_active(
                                 self.control_dir / "commands" / f"{message_id}.json",
-                                command, expected_replacement=active_replacement,
+                                command,
+                                expected_replacement=active_replacement,
                             ):
                                 return
                             adoption_path = self.control_dir / "adoptions" / f"{message_id}.json"
@@ -1023,7 +1046,8 @@ class RuntimeInterruptionCoordinator:
                         prior_track_sha256 = sha256_json(prior_track)
                         replacement_sequence = 1
                         previous = load_active_replacement(
-                            self.control_dir, execution_id=self.session.execution_id,
+                            self.control_dir,
+                            execution_id=self.session.execution_id,
                         )
                         if previous is not None:
                             prior_track_sha256 = sha256_json(previous.track)
@@ -1046,6 +1070,9 @@ class RuntimeInterruptionCoordinator:
                                 builder = build_runtime_coverage_replacement
                             else:
                                 builder = build_runtime_replacement
+                            completed_steps, completed_tasks = _accepted_runtime_action_progress(
+                                self.control_dir.parent, self.prepared
+                            )
                             common = dict(
                                 message=message,
                                 acknowledgement=acknowledgement,
@@ -1064,9 +1091,8 @@ class RuntimeInterruptionCoordinator:
                                 active_target_node=active_target_node,
                                 active_task_graph=active_task_graph,
                                 active_runtime_actions=active_runtime_actions,
-                                completed_runtime_action_step_ids=(
-                                    _accepted_runtime_action_step_ids(self.control_dir.parent)
-                                ),
+                                completed_runtime_action_step_ids=completed_steps,
+                                completed_runtime_action_task_ids=completed_tasks,
                                 plugin_snapshot=self.prepared.plugin_snapshot,
                             )
                             if builder in {
@@ -1085,7 +1111,8 @@ class RuntimeInterruptionCoordinator:
                             replacement = builder(**common)
                             if not self._publish_if_active(
                                 self.control_dir / "replacements" / f"{message_id}.json",
-                                replacement, expected_replacement=active_replacement,
+                                replacement,
+                                expected_replacement=active_replacement,
                             ):
                                 return
                             # The executor adopts replacement tracks asynchronously.  Do not
@@ -1099,7 +1126,8 @@ class RuntimeInterruptionCoordinator:
                             while not self._stop.wait(0.05):
                                 if adoption_path.is_file():
                                     adoption = read_runtime_object(
-                                        adoption_path, maximum_bytes=65_536,
+                                        adoption_path,
+                                        maximum_bytes=65_536,
                                     )
                                     adoption_gates = _runtime_adoption_gates(
                                         adoption=adoption,
@@ -1132,6 +1160,15 @@ class RuntimeInterruptionCoordinator:
                                     "decision_sha256": sha256_json(decision),
                                     "reason": str(exc),
                                     "failed_at": datetime.now(UTC).isoformat(),
+                                    **(
+                                        {"tool_receipt": exc.tool_receipt.model_dump(mode="json")}
+                                        if exc.tool_receipt is not None
+                                        else {}
+                                    ),
+                                    "tool_receipts": [
+                                        receipt.model_dump(mode="json")
+                                        for receipt in exc.tool_receipts
+                                    ],
                                 },
                             )
                     if (

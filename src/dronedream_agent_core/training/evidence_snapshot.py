@@ -7,7 +7,7 @@ Only existing validated models and their JSON-shaped dumps belong here.
 
 from pydantic import BaseModel
 
-from ..pilot_control_mapping import PilotControlLimits
+from ..pilot_mapping import PilotControlLimits
 
 _ATOMS = frozenset({str, int, float, bool, type(None)})
 MAX_EVIDENCE_NODES = 1_000_000

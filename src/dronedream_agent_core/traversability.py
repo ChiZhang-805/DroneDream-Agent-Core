@@ -41,8 +41,9 @@ def _points(value: Any, *, polygon: bool) -> tuple[XY, ...]:
     if len(set(points)) < (3 if polygon else 2):
         raise ValueError("traversability shape is degenerate")
     if polygon:
-        area = sum(a[0] * b[1] - b[0] * a[1]
-                   for a, b in zip(points, [*points[1:], points[0]], strict=True))
+        area = sum(
+            a[0] * b[1] - b[0] * a[1] for a, b in zip(points, [*points[1:], points[0]], strict=True)
+        )
         if abs(area) < 1e-9:
             raise ValueError("traversability polygon has zero area")
     return tuple(points)
@@ -51,8 +52,11 @@ def _points(value: Any, *, polygon: bool) -> tuple[XY, ...]:
 def _segment_distance(point: XY, start: XY, end: XY) -> float:
     dx, dy = end[0] - start[0], end[1] - start[1]
     squared = dx * dx + dy * dy
-    t = (max(0., min(1., ((point[0] - start[0]) * dx
-                         + (point[1] - start[1]) * dy) / squared)) if squared else 0.)
+    t = (
+        max(0.0, min(1.0, ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / squared))
+        if squared
+        else 0.0
+    )
     return math.hypot(point[0] - start[0] - t * dx, point[1] - start[1] - t * dy)
 
 
@@ -87,21 +91,25 @@ class _RingDistance:
             self.dx, self.dy = (ends - starts).T
             self.end_y = ends[:, 1]
             self.squared = self.dx * self.dx + self.dy * self.dy
-            self.nonzero = self.squared != 0.
-            self.nonhorizontal = self.dy != 0.
+            self.nonzero = self.squared != 0.0
+            self.nonhorizontal = self.dy != 0.0
 
     def __call__(self, point: XY) -> float:
         if len(self.points) < 64:
             return _polygon_inside_distance(point, self.points)
         x, y = point
         px, py = x - self.x, y - self.y
-        projection = np.divide(px * self.dx + py * self.dy, self.squared,
-                               out=np.zeros_like(self.squared), where=self.nonzero)
-        projection = np.clip(projection, 0., 1.)
-        distance = float(np.min(np.hypot(px - projection * self.dx,
-                                         py - projection * self.dy)))
-        crossing = self.x + np.divide((y - self.y) * self.dx, self.dy,
-                                      out=np.zeros_like(self.dy), where=self.nonhorizontal)
+        projection = np.divide(
+            px * self.dx + py * self.dy,
+            self.squared,
+            out=np.zeros_like(self.squared),
+            where=self.nonzero,
+        )
+        projection = np.clip(projection, 0.0, 1.0)
+        distance = float(np.min(np.hypot(px - projection * self.dx, py - projection * self.dy)))
+        crossing = self.x + np.divide(
+            (y - self.y) * self.dx, self.dy, out=np.zeros_like(self.dy), where=self.nonhorizontal
+        )
         inside = np.count_nonzero(((self.y > y) != (self.end_y > y)) & (x < crossing)) % 2
         return distance if inside else -distance
 
@@ -111,8 +119,8 @@ class _Feature:
     identifier: str
     points: tuple[XY, ...]
     corridor_radius: float | None = None
-    lower_z: float = 0.
-    upper_z: float = 0.
+    lower_z: float = 0.0
+    upper_z: float = 0.0
     holes: tuple[tuple[XY, ...], ...] = ()
 
     @cached_property
@@ -139,18 +147,19 @@ class _Feature:
             if holes:
                 low, high = self.hole_bounds
                 query = np.asarray(point)
-                outside = np.maximum(np.maximum(low - query, query - high), 0.)
+                outside = np.maximum(np.maximum(low - query, query - high), 0.0)
                 lower = np.hypot(outside[:, 0], outside[:, 1])
                 # Outside a hole's containing rectangle, its boundary cannot
                 # be closer than the rectangle. Keep touching/inside boxes
                 # and a roundoff allowance; evaluate their original rings.
-                indices = np.flatnonzero((lower == 0.) | (lower <= distance + 1e-9))
+                indices = np.flatnonzero((lower == 0.0) | (lower <= distance + 1e-9))
                 for index in indices:
                     distance = min(distance, -holes[index](point))
             return distance
         return self.corridor_radius - min(
             _segment_distance(point, a, b)
-            for a, b in zip(self.points, self.points[1:], strict=False))
+            for a, b in zip(self.points, self.points[1:], strict=False)
+        )
 
     @cached_property
     def ring_distances(self) -> tuple[_RingDistance, tuple[_RingDistance, ...]]:
@@ -158,16 +167,18 @@ class _Feature:
 
     @cached_property
     def hole_bounds(self) -> tuple[np.ndarray, np.ndarray]:
-        return (np.asarray([(min(p[0] for p in ring), min(p[1] for p in ring))
-                            for ring in self.holes]),
-                np.asarray([(max(p[0] for p in ring), max(p[1] for p in ring))
-                            for ring in self.holes]))
+        return (
+            np.asarray([(min(p[0] for p in ring), min(p[1] for p in ring)) for ring in self.holes]),
+            np.asarray([(max(p[0] for p in ring), max(p[1] for p in ring)) for ring in self.holes]),
+        )
 
     @cached_property
     def bounding_box(self) -> tuple[XY, XY]:
-        radius = self.corridor_radius or 0.
-        return (tuple(min(p[i] for p in self.points) - radius for i in range(2)),
-                tuple(max(p[i] for p in self.points) + radius for i in range(2)))
+        radius = self.corridor_radius or 0.0
+        return (
+            tuple(min(p[i] for p in self.points) - radius for i in range(2)),
+            tuple(max(p[i] for p in self.points) + radius for i in range(2)),
+        )
 
     def bounds(self) -> tuple[XY, XY]:
         return self.bounding_box
@@ -176,13 +187,15 @@ class _Feature:
         """A containing rectangle bounds signed distance without replacing the shape."""
         (low_x, low_y), (high_x, high_y) = self.bounding_box
         x, y = point
-        dx, dy = max(low_x - x, 0., x - high_x), max(low_y - y, 0., y - high_y)
-        distance = (-math.hypot(dx, dy) if dx or dy
-                    else min(x - low_x, high_x - x, y - low_y, high_y - y))
+        dx, dy = max(low_x - x, 0.0, x - high_x), max(low_y - y, 0.0, y - high_y)
+        distance = (
+            -math.hypot(dx, dy) if dx or dy else min(x - low_x, high_x - x, y - low_y, high_y - y)
+        )
         # Keep the broad phase outward rounded, including at equal/touching
         # boundaries. The exact polygon/corridor remains the final authority.
-        return distance + 1e-12 * max(1., abs(x), abs(y), abs(low_x), abs(low_y),
-                                     abs(high_x), abs(high_y))
+        return distance + 1e-12 * max(
+            1.0, abs(x), abs(y), abs(low_x), abs(low_y), abs(high_x), abs(high_y)
+        )
 
 
 class TraversableAirspace:
@@ -194,12 +207,22 @@ class TraversableAirspace:
     No topology edge or learned proposal can relax this operating domain.
     """
 
-    _BIN_M = 8.
+    _BIN_M = 8.0
 
-    def __init__(self, semantic: dict[str, Any], primitives: list[dict[str, Any]], *,
-                 radius_m: float, half_height_m: float, clearance_cap_m: float = 10.) -> None:
-        for name, value in (("radius", radius_m), ("half height", half_height_m),
-                            ("clearance cap", clearance_cap_m)):
+    def __init__(
+        self,
+        semantic: dict[str, Any],
+        primitives: list[dict[str, Any]],
+        *,
+        radius_m: float,
+        half_height_m: float,
+        clearance_cap_m: float = 10.0,
+    ) -> None:
+        for name, value in (
+            ("radius", radius_m),
+            ("half height", half_height_m),
+            ("clearance cap", clearance_cap_m),
+        ):
             if _number(value, name) < 0 or (name == "clearance cap" and value == 0):
                 raise ValueError(f"traversability {name} must be nonnegative with positive cap")
         self.active = "traversability" in semantic
@@ -214,9 +237,11 @@ class TraversableAirspace:
         if not self.active:
             return
         layer = semantic["traversability"]
-        if (not isinstance(layer, dict)
-                or layer.get("schema_version") != "dronedream.traversability.v1"
-                or layer.get("required") is not True):
+        if (
+            not isinstance(layer, dict)
+            or layer.get("schema_version") != "dronedream.traversability.v1"
+            or layer.get("required") is not True
+        ):
             raise ValueError("traversability layer must declare its supported required schema")
         lower = _number(layer.get("minimum_agl_m"), "minimum AGL")
         upper = _number(layer.get("maximum_agl_m"), "maximum AGL")
@@ -241,8 +266,10 @@ class TraversableAirspace:
                 if item.get("kind") not in (_EXCLUDED_KINDS if excluded else _ALLOWED_KINDS):
                     raise ValueError("traversability feature kind is unsupported")
                 corridor = field == "corridors"
-                points = _points(item.get("centerline_xy_m" if corridor else "polygon_xy_m"),
-                                 polygon=not corridor)
+                points = _points(
+                    item.get("centerline_xy_m" if corridor else "polygon_xy_m"),
+                    polygon=not corridor,
+                )
                 holes = tuple(_points(ring, polygon=True) for ring in item.get("holes_xy_m", []))
                 vertex_count += len(points) + sum(len(ring) for ring in holes)
                 # The complete Uutela forest source contains about 193k canopy
@@ -253,43 +280,55 @@ class TraversableAirspace:
                 width = _number(item.get("width_m"), "corridor width") if corridor else None
                 if width is not None and not 0 < width <= 1000:
                     raise ValueError("traversability corridor width invalid")
-                ground = 0. if excluded else _number(item.get("ground_z_m"), "ground elevation")
-                feature = _Feature(identifier, points, width / 2 if width else None,
-                                   ground + lower, ground + upper, holes)
+                ground = 0.0 if excluded else _number(item.get("ground_z_m"), "ground elevation")
+                feature = _Feature(
+                    identifier,
+                    points,
+                    width / 2 if width else None,
+                    ground + lower,
+                    ground + upper,
+                    holes,
+                )
                 (exclusions if excluded else areas).append(feature)
         if not areas:
             raise ValueError("traversability layer has no permitted operating areas")
         # Actual collision footprints remain authoritative even when the vector
         # exclusion layer accidentally omits a building or canopy.
         from .collision import _axis_endpoints, _box_half_sizes
+
         for index, primitive in enumerate(primitives):
             kind = str(primitive.get("semantic", "")).lower().replace("_", "-")
-            if (kind not in _EXCLUDED_KINDS and kind != "roof"
-                    and not kind.startswith(("building-", "tree-"))):
+            if (
+                kind not in _EXCLUDED_KINDS
+                and kind != "roof"
+                and not kind.startswith(("building-", "tree-"))
+            ):
                 continue
             cx, cy = primitive["center_x"], primitive["center_y"]
             identifier = f"collision-footprint:{primitive.get('name', index)}"
             if "size_x" in primitive:
                 hx, hy, _ = _box_half_sizes(primitive)
-                yaw = primitive.get("yaw_rad", 0.)
+                yaw = primitive.get("yaw_rad", 0.0)
                 c, s = math.cos(yaw), math.sin(yaw)
-                points = tuple((cx + x * c - y * s, cy + x * s + y * c)
-                               for x, y in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)))
+                points = tuple(
+                    (cx + x * c - y * s, cy + x * s + y * c)
+                    for x, y in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy))
+                )
                 exclusions.append(_Feature(identifier, points))
             else:
-                length = primitive.get("length_m", primitive.get("height_m", 0.))
+                length = primitive.get("length_m", primitive.get("height_m", 0.0))
                 first, last = _axis_endpoints(primitive, length)
-                exclusions.append(_Feature(identifier, (first[:2], last[:2]),
-                                           primitive["radius_m"]))
+                exclusions.append(
+                    _Feature(identifier, (first[:2], last[:2]), primitive["radius_m"])
+                )
         self.areas, self.exclusions = tuple(areas), tuple(exclusions)
         lows, highs = zip(*(feature.bounds() for feature in areas), strict=True)
-        self.bounds_m = ((min(p[0] for p in lows), min(p[1] for p in lows),
-                          min(f.lower_z for f in areas)),
-                         (max(p[0] for p in highs), max(p[1] for p in highs),
-                          max(f.upper_z for f in areas)))
+        self.bounds_m = (
+            (min(p[0] for p in lows), min(p[1] for p in lows), min(f.lower_z for f in areas)),
+            (max(p[0] for p in highs), max(p[1] for p in highs), max(f.upper_z for f in areas)),
+        )
         indexed = 0
-        for features, index in ((areas, self._areas_by_bin),
-                                (exclusions, self._exclusions_by_bin)):
+        for features, index in ((areas, self._areas_by_bin), (exclusions, self._exclusions_by_bin)):
             for feature in features:
                 low, high = feature.bounds()
                 expansion = self.cap + radius_m
@@ -320,13 +359,16 @@ class TraversableAirspace:
         key = tuple(math.floor(v / self._BIN_M) for v in point[:2])
         permitted = -self.cap
         for feature in self._areas_by_bin.get(key, ()):
-            vertical = min(point[2] - feature.lower_z - self.half_height_m,
-                           feature.upper_z - point[2] - self.half_height_m)
-            if min(feature.inside_distance_upper_bound(point[:2]) - self.radius_m,
-                   vertical) <= permitted:
+            vertical = min(
+                point[2] - feature.lower_z - self.half_height_m,
+                feature.upper_z - point[2] - self.half_height_m,
+            )
+            if (
+                min(feature.inside_distance_upper_bound(point[:2]) - self.radius_m, vertical)
+                <= permitted
+            ):
                 continue
-            distance = min(feature.inside_distance(point[:2]) - self.radius_m,
-                           vertical)
+            distance = min(feature.inside_distance(point[:2]) - self.radius_m, vertical)
             permitted = max(permitted, distance)
         clearance = min(self.cap, permitted)
         reason = "traversability:permitted-ground-volume"
@@ -354,42 +396,53 @@ class TraversableAirspace:
         required = _number(required_clearance_m, "required clearance")
         if not points or len(points) > 100000:
             raise ValueError("traversability path query invalid")
-        if any(len(p) != 3 or any(type(v) not in (int, float) or not -1e9 <= v <= 1e9
-                                 for v in p) for p in points):
+        if any(
+            len(p) != 3 or any(type(v) not in (int, float) or not -1e9 <= v <= 1e9 for v in p)
+            for p in points
+        ):
             raise ValueError("traversability path coordinates invalid")
         distances = [self.clearance(point)[0] for point in points]
         if min(distances) < required:
             return False
-        pending = [(a, b, da, db) for a, b, da, db in
-                   zip(points, points[1:], distances, distances[1:])]
+        pending = [
+            (a, b, da, db)
+            for a, b, da, db in zip(points, points[1:], distances, distances[1:], strict=False)
+        ]
         work = 0
         while pending:
             first, last, first_clearance, last_clearance = pending.pop()
             length = math.dist(first, last)
             if min(first_clearance, last_clearance) - length / 2 >= required:
                 continue
-            if length <= .001:
+            if length <= 0.001:
                 return False
             work += 1
             if work > 250000:
                 raise ValueError("traversability path query budget exceeded")
-            middle = tuple((a + b) / 2 for a, b in zip(first, last))
+            middle = tuple((a + b) / 2 for a, b in zip(first, last, strict=True))
             clearance = self.clearance(middle)[0]
             if clearance < required:
                 return False
-            pending.extend(((first, middle, first_clearance, clearance),
-                            (middle, last, clearance, last_clearance)))
+            pending.extend(
+                (
+                    (first, middle, first_clearance, clearance),
+                    (middle, last, clearance, last_clearance),
+                )
+            )
         return True
 
-    def path_clearance(self, points: list[Point], *, sample_interval_m: float = .1
-                       ) -> tuple[float, str]:
+    def path_clearance(
+        self, points: list[Point], *, sample_interval_m: float = 0.1
+    ) -> tuple[float, str]:
         """Conservative continuous swept-volume bound, including segment interiors."""
         if not self.active:
             return math.inf, ""
-        if not points or len(points) > 100000 or not 0 < sample_interval_m <= 1.:
+        if not points or len(points) > 100000 or not 0 < sample_interval_m <= 1.0:
             raise ValueError("traversability path query invalid")
-        if any(len(p) != 3 or any(type(v) not in (int, float) or not -1e9 <= v <= 1e9
-                                 for v in p) for p in points):
+        if any(
+            len(p) != 3 or any(type(v) not in (int, float) or not -1e9 <= v <= 1e9 for v in p)
+            for p in points
+        ):
             raise ValueError("traversability path coordinates invalid")
         minimum, reason = self.clearance(points[0])
         count = 0

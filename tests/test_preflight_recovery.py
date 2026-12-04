@@ -4,8 +4,8 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from test_native_perception_preflight import health
-from test_px4_base_telemetry import _base_module
+from test_base_telemetry import _base_module
+from test_perception_preflight import health
 
 from dronedream_agent_core.native_preflight import (
     NativePerceptionReadiness,
@@ -54,10 +54,15 @@ def test_supervisor_recovers_in_order():
         async def recover():
             events.append("cleanup")
 
-        result = await run_preflight_recovery(attempt=attempt, recover=recover,
+        result = await run_preflight_recovery(
+            attempt=attempt,
+            recover=recover,
             retryable=lambda error, row: isinstance(error, ConnectionError),
-            motion_requested=lambda: False, abort_check=lambda: None, evidence=evidence,
-            timeout_seconds=2)
+            motion_requested=lambda: False,
+            abort_check=lambda: None,
+            evidence=evidence,
+            timeout_seconds=2,
+        )
         assert result == "ready-fixture"
         assert events == ["attempt", "cleanup", "attempt"]
         assert evidence["attempts"][0]["cleanup"] == "closed_and_reaped"
@@ -87,9 +92,7 @@ def test_supervisor_preserves_bounded_failure_message():
             )
         failed = evidence["attempts"][0]
         assert failed["error_type"] == "TimeoutError"
-        assert failed["error_message"] == (
-            "PX4 readiness timeout; local_position_ok=false"
-        )
+        assert failed["error_message"] == ("PX4 readiness timeout; local_position_ok=false")
 
     asyncio.run(scenario())
 
@@ -126,7 +129,7 @@ def test_native_health_timeout_reports_last_physical_gate():
             telemetry=SimpleNamespace(health=native_health),
         )
         with pytest.raises(TimeoutError, match="local_position_ok=false"):
-            await client.wait_until_local_position_ready(.03)
+            await client.wait_until_local_position_ready(0.03)
         assert connection_closed == [True]
         assert health_closed == [True]
 
@@ -204,7 +207,8 @@ def test_disarmed_cold_start_uses_remaining_preflight_budget(tmp_path):
 
     class Client(base.FakeOffboardClient):
         verify_disarmed_before_preflight = (
-            base.MavsdkOffboardClient.verify_disarmed_before_preflight)
+            base.MavsdkOffboardClient.verify_disarmed_before_preflight
+        )
 
         # 功能：
         #   为真实检查方法提供本测试的异步遥测接口。
@@ -218,11 +222,18 @@ def test_disarmed_cold_start_uses_remaining_preflight_budget(tmp_path):
 
     client, evidence = Client(), {}
     client._flight_command_requested = False
-    health_result = asyncio.run(base.connect_preflight_with_recovery(client,
-        connection="test-only", readiness_timeout_seconds=5., abort_check=lambda: None,
-        log_path=tmp_path / "log", evidence=evidence))
+    health_result = asyncio.run(
+        base.connect_preflight_with_recovery(
+            client,
+            connection="test-only",
+            readiness_timeout_seconds=5.0,
+            abort_check=lambda: None,
+            log_path=tmp_path / "log",
+            evidence=evidence,
+        )
+    )
     assert health_result.armable is True
-    assert 2. < evidence["attempts"][0]["disarmed_timeout_seconds"] <= 5.
+    assert 2.0 < evidence["attempts"][0]["disarmed_timeout_seconds"] <= 5.0
     assert evidence["attempts"][0]["disarmed_check"]["disarmed"] is True
     assert len(evidence["attempts"]) == 1
     assert client._flight_command_requested is False
@@ -275,8 +286,9 @@ def test_disarmed_wait_timeout_and_cancellation_release_subscription(cancel):
         client = object.__new__(base.MavsdkOffboardClient)
         client._flight_command_requested = False
         client._system = SimpleNamespace(telemetry=SimpleNamespace(armed=stream))
-        task = asyncio.create_task(client.verify_disarmed_before_preflight(
-            timeout_seconds=1. if cancel else .03))
+        task = asyncio.create_task(
+            client.verify_disarmed_before_preflight(timeout_seconds=1.0 if cancel else 0.03)
+        )
         await started.wait()
         if cancel:
             task.cancel()
@@ -297,7 +309,7 @@ def test_disarmed_wait_timeout_and_cancellation_release_subscription(cancel):
 #   timeout：非法的准备预算。
 # 输出：
 #   None：断言参数被拒绝。
-@pytest.mark.parametrize("timeout", [0., -1., float("nan"), float("inf"), True])
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("nan"), float("inf"), True])
 def test_disarmed_check_rejects_invalid_budget_before_subscribing(timeout):
     base = _base_module()
     client = object.__new__(base.MavsdkOffboardClient)
@@ -339,9 +351,14 @@ def test_lost_arm_ack_never_reopens_preflight_recovery(tmp_path):
         assert client._flight_command_requested is True
         evidence = {}
         with pytest.raises(RuntimeError, match="FORBIDDEN_AFTER_MOTION_REQUEST"):
-            await base.connect_preflight_with_recovery(client, connection="never-connect",
-                readiness_timeout_seconds=1, abort_check=lambda: None,
-                log_path=tmp_path / "log", evidence=evidence)
+            await base.connect_preflight_with_recovery(
+                client,
+                connection="never-connect",
+                readiness_timeout_seconds=1,
+                abort_check=lambda: None,
+                log_path=tmp_path / "log",
+                evidence=evidence,
+            )
         assert evidence["attempts"] == []
 
     asyncio.run(scenario())
@@ -353,9 +370,17 @@ def test_lost_arm_ack_never_reopens_preflight_recovery(tmp_path):
 #   fault：注入的中止条件。
 # 输出：
 #   None：不返回业务数据。
-@pytest.mark.parametrize("fault", [
-    "armed", "arm-during-attempt", "permanent", "cleanup", "timeout", "cancel",
-])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "armed",
+        "arm-during-attempt",
+        "permanent",
+        "cleanup",
+        "timeout",
+        "cancel",
+    ],
+)
 def test_supervisor_cannot_retry_unsafe_or_unbounded_work(fault):
     # 功能：
     #   独立执行一组故障注入并核对尝试次数。
@@ -394,10 +419,15 @@ def test_supervisor_cannot_retry_unsafe_or_unbounded_work(fault):
             raise RuntimeError("cleanup failure fixture")
 
         with pytest.raises((RuntimeError, TimeoutError, ConnectionError, asyncio.CancelledError)):
-            await run_preflight_recovery(attempt=attempt, recover=recover,
+            await run_preflight_recovery(
+                attempt=attempt,
+                recover=recover,
                 retryable=lambda error, row: fault != "permanent",
-                motion_requested=lambda: motion[0], abort_check=lambda: None, evidence=evidence,
-                timeout_seconds=.03 if fault == "timeout" else 1)
+                motion_requested=lambda: motion[0],
+                abort_check=lambda: None,
+                evidence=evidence,
+                timeout_seconds=0.03 if fault == "timeout" else 1,
+            )
         assert calls.count("attempt") <= 1
         if fault in {"armed", "arm-during-attempt", "permanent", "cancel"}:
             assert "cleanup" not in calls
@@ -415,14 +445,14 @@ def test_supervisor_cannot_retry_unsafe_or_unbounded_work(fault):
 def test_stable_window_restarts_without_extending_sensor_ttl():
     gate = NativePerceptionReadiness(stable_window_ms=1000, require_source_timestamps=True)
     for index in range(5):
-        stamp = 1000 + 100*index
-        packet = {**health(index+1, stamp), "perception_observed_at_unix_ms": stamp}
+        stamp = 1000 + 100 * index
+        packet = {**health(index + 1, stamp), "perception_observed_at_unix_ms": stamp}
         assert not gate.observe(packet, now_unix_ms=stamp)
     assert not gate.observe({**packet, "stream_healthy": False}, now_unix_ms=1450)
     assert gate.independent_frames == 0
     for index in range(11):
-        stamp = 1500 + 100*index
-        packet = {**health(index+6, stamp), "perception_observed_at_unix_ms": stamp}
+        stamp = 1500 + 100 * index
+        packet = {**health(index + 6, stamp), "perception_observed_at_unix_ms": stamp}
         assert gate.observe(packet, now_unix_ms=stamp) is (index == 10)
     assert not gate.observe(packet, now_unix_ms=2851)
     assert gate.independent_frames == 0
@@ -437,8 +467,9 @@ def test_stable_window_restarts_without_extending_sensor_ttl():
 @pytest.mark.parametrize("depth_time", [None, True, 600, 1001, "1000"])
 def test_strict_gate_rejects_invalid_depth_source(depth_time):
     gate = NativePerceptionReadiness(require_source_timestamps=True)
-    assert not gate.observe({**health(), "perception_observed_at_unix_ms": depth_time},
-                            now_unix_ms=1000)
+    assert not gate.observe(
+        {**health(), "perception_observed_at_unix_ms": depth_time}, now_unix_ms=1000
+    )
     assert gate.last_issue == "NATIVE_PERCEPTION_DEPTH_SOURCE_INVALID_OR_EXPIRED"
 
 
@@ -452,17 +483,22 @@ def test_diagnostics_survive_failed_readiness_without_raw_error_leak(tmp_path):
     assert sensor_issue_code(ValueError("native IMU source has expired")) == "NATIVE_IMU_EXPIRED"
     assert sensor_issue_code(ValueError("private token fixture")) == "ValueError"
     assert sensor_issue_code(ValueError("NATIVE_ODOMETRY_RESET_WAITING_FOR_COHERENT_STATE")) == (
-        "NATIVE_ODOMETRY_RESET_WAITING_FOR_COHERENT_STATE")
+        "NATIVE_ODOMETRY_RESET_WAITING_FOR_COHERENT_STATE"
+    )
     issue = "ValueError:NATIVE_STATE_STREAM_UNAVAILABLE:SOURCE_SAMPLE_EXPIRED"
     assert sensor_issue_code(issue) == "SOURCE_SAMPLE_EXPIRED"
-    assert len(sensor_issue_codes(["arbitrary"+str(i) for i in range(10000)])) <= 4
+    assert len(sensor_issue_codes(["arbitrary" + str(i) for i in range(10000)])) <= 4
     evidence = {}
     with pytest.raises(RuntimeError, match="NOT_READY"):
-        asyncio.run(wait_for_native_perception(tmp_path / "missing", timeout_seconds=.02,
-                                               evidence=evidence))
+        asyncio.run(
+            wait_for_native_perception(
+                tmp_path / "missing", timeout_seconds=0.02, evidence=evidence
+            )
+        )
     assert evidence["status"] == "timeout"
     assert evidence["last_issue"] in {
-        "NATIVE_PERCEPTION_NOT_RECEIVED", "NATIVE_PERCEPTION_READ_TimeoutError",
+        "NATIVE_PERCEPTION_NOT_RECEIVED",
+        "NATIVE_PERCEPTION_READ_TimeoutError",
         "NATIVE_PERCEPTION_READ_DEADLINE_EXCEEDED",
     }
     assert sum(evidence["issue_counts"].values()) > 0
@@ -490,18 +526,27 @@ def test_transport_checks_actual_required_rate_receipts(tmp_path, state):
         #   receipt：逐来源请求回执，不代表物理传感器采样。
         async def configure_dynamics_telemetry_rates(self):
             self.calls += 1
-            sources = {key: {"status": "requested"} for key in
-                       ("position_velocity", "imu", "attitude", "odometry", "battery")}
+            sources = {
+                key: {"status": "requested"}
+                for key in ("position_velocity", "imu", "attitude", "odometry", "battery")
+            }
             if self.calls == 1:
                 sources["imu"]["status"] = "failed" if state == "lying-success" else state
-            receipt = {"sources": sources,
-                "required_rate_requests_succeeded": self.calls > 1 or state == "lying-success"}
+            receipt = {
+                "sources": sources,
+                "required_rate_requests_succeeded": self.calls > 1 or state == "lying-success",
+            }
             return receipt
 
     client, evidence = Client(), {}
-    call = base.connect_preflight_with_recovery(client, connection="test-only",
-        readiness_timeout_seconds=2, abort_check=lambda: None, log_path=tmp_path / "log",
-        evidence=evidence)
+    call = base.connect_preflight_with_recovery(
+        client,
+        connection="test-only",
+        readiness_timeout_seconds=2,
+        abort_check=lambda: None,
+        log_path=tmp_path / "log",
+        evidence=evidence,
+    )
     if state == "unsupported":
         with pytest.raises(RuntimeError, match="UNSUPPORTED"):
             asyncio.run(call)
@@ -527,24 +572,36 @@ def test_sensor_rates_precede_localization_readiness(tmp_path, camera_bound):
             self, *, camera_source_alignment_required=False
         ):
             assert camera_source_alignment_required is camera_bound
-            order.append('rates')
-            return {'sources': {key: {'status': 'requested'} for key in
-                    ('position_velocity', 'imu', 'attitude', 'odometry', 'battery')},
-                    'required_rate_requests_succeeded': True}
+            order.append("rates")
+            return {
+                "sources": {
+                    key: {"status": "requested"}
+                    for key in ("position_velocity", "imu", "attitude", "odometry", "battery")
+                },
+                "required_rate_requests_succeeded": True,
+            }
 
         # 功能：检测原有循环依赖；没有遥测请求则拒绝模拟定位就绪。
         # 输入：timeout_seconds：继承的有界准备期限。
         # 输出：父类就绪状态。
         async def wait_until_ready(self, timeout_seconds):
-            assert order == ['rates']
-            order.append('readiness')
+            assert order == ["rates"]
+            order.append("readiness")
             return await super().wait_until_ready(timeout_seconds)
 
-    result = asyncio.run(base.connect_preflight_with_recovery(Client(), connection='test-only',
-        readiness_timeout_seconds=2, abort_check=lambda: None, log_path=tmp_path/'log',
-        evidence={}, camera_source_alignment_required=camera_bound))
+    result = asyncio.run(
+        base.connect_preflight_with_recovery(
+            Client(),
+            connection="test-only",
+            readiness_timeout_seconds=2,
+            abort_check=lambda: None,
+            log_path=tmp_path / "log",
+            evidence={},
+            camera_source_alignment_required=camera_bound,
+        )
+    )
     assert result.armable
-    assert order == ['rates', 'readiness']
+    assert order == ["rates", "readiness"]
 
 
 # 功能：本地模式准备只能显式选择，只返回原始健康，不伪造可解锁；默认路径仍拒绝。
@@ -563,14 +620,21 @@ def test_local_preparation_is_explicit_and_does_not_claim_armability(tmp_path):
         async def wait_until_ready(self, timeout_seconds):
             return native
 
-    common = dict(connection='test-only', readiness_timeout_seconds=2,
-                  abort_check=lambda: None, log_path=tmp_path/'log')
+    common = dict(
+        connection="test-only",
+        readiness_timeout_seconds=2,
+        abort_check=lambda: None,
+        log_path=tmp_path / "log",
+    )
     evidence = {}
-    result = asyncio.run(base.connect_preflight_with_recovery(Client(), **common,
-        evidence=evidence, local_mode_preparation_only=True))
+    result = asyncio.run(
+        base.connect_preflight_with_recovery(
+            Client(), **common, evidence=evidence, local_mode_preparation_only=True
+        )
+    )
     assert result is native and result.armable is False
-    assert evidence['attempts'][0]['local_mode_preparation_only'] is True
-    with pytest.raises(RuntimeError, match='FIRMWARE_NOT_READY'):
+    assert evidence["attempts"][0]["local_mode_preparation_only"] is True
+    with pytest.raises(RuntimeError, match="FIRMWARE_NOT_READY"):
         asyncio.run(base.connect_preflight_with_recovery(Client(), **common, evidence={}))
 
 
@@ -582,7 +646,7 @@ def test_local_preparation_is_explicit_and_does_not_claim_armability(tmp_path):
 #   None：不返回业务数据。
 def test_position_subscription_recovers_only_after_owned_restart_without_duplicates(monkeypatch):
     base = _base_module()
-    monkeypatch.setitem(base.DYNAMICS_STREAM_SAMPLE_TIMEOUT_SECONDS, "position_velocity", .02)
+    monkeypatch.setitem(base.DYNAMICS_STREAM_SAMPLE_TIMEOUT_SECONDS, "position_velocity", 0.02)
 
     # 功能：
     #   运行真实客户端的采样协程，核对中断及恢复后的唯一订阅。
@@ -610,8 +674,9 @@ def test_position_subscription_recovers_only_after_owned_restart_without_duplica
                     if self.calls == 1:
                         await release.wait()
                     sample = SimpleNamespace(
-                        position=SimpleNamespace(north_m=1., east_m=2., down_m=-1.),
-                        velocity=SimpleNamespace(north_m_s=0., east_m_s=0., down_m_s=0.))
+                        position=SimpleNamespace(north_m=1.0, east_m=2.0, down_m=-1.0),
+                        velocity=SimpleNamespace(north_m_s=0.0, east_m_s=0.0, down_m_s=0.0),
+                    )
                     recovered.set()
                     yield sample
                     await release.wait()
@@ -630,13 +695,13 @@ def test_position_subscription_recovers_only_after_owned_restart_without_duplica
         client._position_velocity_task = task
         try:
             with pytest.raises(TimeoutError, match="telemetry timeout"):
-                await client.sample_position_velocity_ned(.02)
+                await client.sample_position_velocity_ned(0.02)
             await client.restart_position_velocity_ned_stream()
             task = client._position_velocity_task
             assert task is not None
-            await asyncio.wait_for(recovered.wait(), 1.)
-            sample = await client.sample_position_velocity_ned(.2)
-            assert sample.north_m == 1.
+            await asyncio.wait_for(recovered.wait(), 1.0)
+            sample = await client.sample_position_velocity_ned(0.2)
+            assert sample.north_m == 1.0
             assert telemetry.calls == 2 and telemetry.maximum_active == 1
             assert client._position_velocity_error is None
         finally:

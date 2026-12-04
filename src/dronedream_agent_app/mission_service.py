@@ -27,8 +27,8 @@ from dronedream_agent_core.contracts import (
 )
 from dronedream_agent_core.evidence import EvidenceChain
 from dronedream_agent_core.hashing import sha256_json
-from dronedream_agent_core.mission_launch_binding import default_launch_node
-from dronedream_agent_core.mission_map_refinement import prepare_ground_routes
+from dronedream_agent_core.launch_binding import default_launch_node
+from dronedream_agent_core.mission_refinement import prepare_ground_routes
 from dronedream_agent_core.model_harness.boundary import (
     HARD_MAXIMUM_REPAIR_CYCLES,
     HarnessInputEnvelope,
@@ -72,13 +72,13 @@ from .asset_interpretation import (
     interpret_mission_assets,
     interpretation_source,
 )
-from .asset_runtime_resolver import (
+from .asset_resolver import (
     resolve_versioned_map,
     resolve_versioned_vehicle,
 )
 from .custom_models import ModelConnection
-from .harness_design_service import HarnessDesignService
-from .map_refinement_source import map_observation_source
+from .harness_design import HarnessDesignService
+from .map_source import map_observation_source
 from .plugin_manager import PluginManager
 from .storage import AppStore
 
@@ -983,6 +983,8 @@ class MissionService:
                 vehicle_asset_id=vehicle.asset_id,
                 vehicle=vehicle,
                 context_store=context,
+                verified_simulation_pair=pair_binding,
+                simulation_world_sdf=map_selection.world_sdf,
                 primary_port=primary,
                 critic_port=critic,
                 model_ports=model_ports,

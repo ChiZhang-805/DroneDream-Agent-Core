@@ -17,6 +17,7 @@ from dronedream_plugin_sdk.protocol import copy_json, decode_json, validate_loca
 
 from .contracts import (
     DomainActionCatalog,
+    MapAsset,
     MissionContract,
     RuntimeActionAdapterCatalog,
     RuntimeActionAdapterDefinition,
@@ -538,6 +539,7 @@ def build_runtime_action_execution_contract(
     checkpoints: RuntimeCheckpointContract,
     vehicle: VehicleAsset,
     vehicle_sdf: Path,
+    map_graph: MapAsset | None = None,
 ) -> RuntimeActionExecutionContract:
     # Pydantic 的 model_copy 和嵌套列表原地编辑不会重新验证，不能只依赖构造时检查。
     mission_contract = MissionContract.model_validate(
@@ -627,6 +629,12 @@ def build_runtime_action_execution_contract(
             arguments=task.arguments,
             vehicle_sdf=vehicle_sdf,
         )
+        if adapter.driver == "mavsdk-camera":
+            from .observation import ObservationRequirement
+
+            parameters["observation"] = ObservationRequirement(
+                objective=mission_contract.goal, target_node=task.target_node,
+            ).for_target(task.target_node, map_graph).model_dump(mode="json")
         if adapter.driver == "payload-transition":
             # Respect both the payload mount rating and remaining takeoff mass;
             # a small attachment is not automatically safe for every vehicle.
@@ -682,7 +690,8 @@ def build_runtime_action_execution_contract(
                 # one-shot event was lost. Non-idempotent physical transitions
                 # therefore get one driver attempt; higher-level recovery must
                 # inspect fresh state before issuing a new mission contract.
-                max_attempts=(1 if adapter.driver == "gazebo-payload" else task.max_retries + 1),
+                max_attempts=(1 if adapter.driver in {"gazebo-payload", "mavsdk-camera"}
+                              else task.max_retries + 1),
                 fallback=task.fallback,
                 timeout_seconds=adapter.timeout_seconds,
                 authority=adapter.authority,

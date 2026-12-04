@@ -3,10 +3,10 @@
 from types import SimpleNamespace
 
 import pytest
-from test_offline_flight_learning import UnitEnvironment, base, replay
+from test_flight_learning import UnitEnvironment, base, replay
 
 from dronedream_agent_core.hashing import sha256_json
-from dronedream_agent_core.training.dagger import TeacherCorrection, collect_dagger
+from dronedream_agent_core.training.dagger import TeacherCorrection, collect_local_policy_dagger
 from dronedream_agent_core.training.flight_environment import (
     PilotAction,
     quiesced_simulation_rollout,
@@ -67,11 +67,11 @@ def test_dagger_always_quiesces_and_does_not_reset_an_unused_final_episode():
                                  verified_action_risk=0., verifier_receipt_sha256="f" * 64)
 
     kwargs = dict(seed=1, steps=2, teacher_probability=1., held_out_missions=set())
-    result = collect_dagger(env, lambda _: hold, teacher, lambda *_: None, **kwargs)
+    result = collect_local_policy_dagger(env, lambda _: hold, teacher, lambda *_: None, **kwargs)
     assert len(result.records) == 2
     assert env.resets == 2  # No unnecessary third launch at the final boundary.
     assert env.stops == 1
     kwargs["held_out_missions"] = {"unit-mission"}
     with pytest.raises(ValueError, match="HELD_OUT"):
-        collect_dagger(env, lambda _: hold, teacher, lambda *_: None, **kwargs)
+        collect_local_policy_dagger(env, lambda _: hold, teacher, lambda *_: None, **kwargs)
     assert env.stops == 2

@@ -183,7 +183,7 @@ def test_failed_subscribe_does_not_claim_a_live_sensor():
 #   None：不返回业务数据。
 def test_depth_worker_releases_subscriptions_before_image_worker_shutdown():
     from pathlib import Path
-    source = (Path(__file__).parents[1] / "scripts/runtime_depth_safety_worker.py").read_text(
+    source = (Path(__file__).parents[1] / "scripts/perception.py").read_text(
         encoding="utf-8")
     assert source.index("subscription_summary = subscriptions.close()") < source.index(
         "close_model_image_worker()")

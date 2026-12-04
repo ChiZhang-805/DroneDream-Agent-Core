@@ -28,6 +28,8 @@ from xml.etree import ElementTree
 
 from dronedream_plugin_sdk.protocol import decode_json, encode_json
 
+from .camera_clock import prepare_native_camera_clock
+from .camera_profile import prepare_camera_profile, validate_camera_profile_choice
 from .collision import (
     PREFERRED_TRANSIT_CLEARANCE_M,
     _clearance,  # same conservative envelope used by static gate
@@ -51,7 +53,8 @@ from .contracts import (
     Vector3,
     VehicleAsset,
 )
-from .control_execution_evidence import verify_control_applications
+from .control_evidence import verify_control_applications
+from .control_files import publish_runtime_json, read_runtime_object
 from .control_timing import (
     LOCAL_CONTROL_MAXIMUM_AGE_SECONDS,
     LOCAL_SETPOINT_PERIOD_SECONDS,
@@ -59,57 +62,56 @@ from .control_timing import (
     continuous_control_evidence_required,
     continuous_timing_is_bounded,
 )
-from .dynamic_safety import predictive_safety_decision
-from .gazebo_subscriptions import GazeboSubscriptions, subscription_shutdown_is_complete
-from .hashing import sha256_json
-from .identity_alignment import (
-    align_gazebo_px4_identity,
-    dynamic_identity_disagreement_limit_m,
-    identity_offset_innovation_m,
-)
-from .localization_truth_capture import LocalizationTruthCapture
-from .native_process_diagnostics import NativeSourceStallProbe
-from .payload_collection_contract import payload_collection_mode
-from .perception_lifecycle import verify_control_completion
-from .plugin_files import check_plain_plugin_path, hash_plugin_file, read_plugin_file
-from .preflight_render_warmup import warmup_receipt_ready
-from .preview_worker import LatestPreviewWorker
-from .recovery_obstacle_evidence import RecoveryObstacleWitness
-from .runtime_bindings import (
-    load_map_runtime_bindings,
-    resolve_grounded_vehicle_model_root,
-    resolve_vehicle_collision_center_offset,
-)
-from .runtime_control_io import publish_runtime_json, read_runtime_object
-from .runtime_scheduling import InterpreterPauseMonitor, SimulationSourceIntervals
-from .simulation_camera_clock import prepare_native_camera_clock
-from .simulation_camera_profile import prepare_camera_profile, validate_camera_profile_choice
-from .simulation_dynamic_obstacles import (
+from .dynamic_obstacles import (
     dynamic_observation,
     dynamic_positions,
     load_dynamic_geometry,
     simulation_velocity,
     witness_age,
 )
-from .simulation_graphics_evidence import graphics_request_evidence
-from .simulation_graphics_lifetime import prepare_render_process_environment
-from .simulation_phase_monitor import SimulationPhaseMonitor
-from .simulation_render_cache import (
+from .dynamic_safety import predictive_safety_decision
+from .gazebo_subscriptions import GazeboSubscriptions, subscription_shutdown_is_complete
+from .graphics_evidence import graphics_request_evidence
+from .graphics_lifetime import prepare_render_process_environment
+from .hashing import sha256_json
+from .identity_alignment import (
+    align_gazebo_px4_identity,
+    dynamic_identity_disagreement_limit_m,
+    identity_offset_innovation_m,
+)
+from .localization_capture import LocalizationTruthCapture
+from .obstacle_evidence import RecoveryObstacleWitness
+from .payload_collection import payload_collection_mode
+from .perception_lifecycle import verify_control_completion
+from .phase_monitor import SimulationPhaseMonitor
+from .plugin_files import check_plain_plugin_path, hash_plugin_file, read_plugin_file
+from .preview_worker import LatestPreviewWorker
+from .process_diagnostics import NativeSourceStallProbe
+from .render_batching import prepare_static_render_world
+from .render_cache import (
     finalize_render_cache,
     prepare_render_cache,
     verify_render_preparation,
 )
-from .simulation_render_replica import prepare_render_replica
-from .simulation_runtime_world import materialize_runtime_world_plugins
-from .simulation_sensor_frames import (
+from .render_replica import prepare_render_replica
+from .render_warmup import warmup_receipt_ready
+from .runtime_bindings import (
+    load_map_runtime_bindings,
+    resolve_grounded_vehicle_model_root,
+    resolve_vehicle_collision_center_offset,
+)
+from .runtime_scheduling import InterpreterPauseMonitor, SimulationSourceIntervals
+from .runtime_world import materialize_runtime_world_plugins
+from .sensor_frames import (
     collision_center_from_canonical,
+    has_oakd_simulation_mount,
     inspect_simulation_sensor_frames,
+    map_heading_deg,
     select_canonical_poses,
     simulation_pose_time_ns,
 )
-from .simulation_sensor_runtime import prepare_sensor_runtime
-from .simulation_teacher_contract import SIMULATION_TEACHER_CONTRACT_SHA256
-from .static_render_batching import prepare_static_render_world
+from .sensor_runtime import prepare_sensor_runtime
+from .teacher_contract import SIMULATION_TEACHER_CONTRACT_SHA256
 from .training.gazebo_witness import GazeboOutcomeWitness
 from .training.outcome_channel import OutcomePublisher
 from .training.outcome_channel import descriptor_path as outcome_descriptor_path
@@ -305,13 +307,17 @@ def _read_external_abort_evidence(path: Path) -> dict | None:
     try:
         payload = read_runtime_object(path, maximum_bytes=64 * 1024)
         contract = Px4RuntimeAbortRequest.model_validate_json(
-            encode_json(payload, limit=64 * 1024), strict=True)
+            encode_json(payload, limit=64 * 1024), strict=True
+        )
         request = contract.model_dump(mode="json", exclude_unset=True)
     except FileNotFoundError:
         request = None
     except (OSError, ValueError, UnicodeError, RecursionError):
-        request = {"reason": "EXTERNAL_ABORT_REQUEST_INVALID", "world_paused": False,
-                   "issue_codes": ["EXTERNAL_ABORT_REQUEST_CONTRACT_REJECTED"]}
+        request = {
+            "reason": "EXTERNAL_ABORT_REQUEST_INVALID",
+            "world_paused": False,
+            "issue_codes": ["EXTERNAL_ABORT_REQUEST_CONTRACT_REJECTED"],
+        }
     return request
 
 
@@ -326,7 +332,7 @@ def _validated_executor_options(arguments):
         return {}
     if (
         not isinstance(arguments, list)
-        or len(arguments) > 16
+        or len(arguments) > 18
         or len(arguments) % 2
         or any(not isinstance(value, str) or not value or "\0" in value for value in arguments)
     ):
@@ -341,7 +347,11 @@ def _validated_executor_options(arguments):
     }
     options = {}
     for key, value in zip(arguments[::2], arguments[1::2], strict=True):
-        if key in options or key not in numeric | {"--base-executor", "--heading-policy"}:
+        if key in options or key not in numeric | {
+            "--base-executor",
+            "--heading-policy",
+            "--observation-provider",
+        }:
             raise ValueError("EXECUTOR_EXTENSION_OVERRIDE_FORBIDDEN")
         if key in numeric:
             _runtime_number(float(value), key, 0.001, 3600)
@@ -356,10 +366,10 @@ def _validated_executor_options(arguments):
 # 输出：固定执行器选项；没有完整来源链不得启动该握手，不改变任何解锁检查。
 def _local_reference_arguments(enabled, channel, clock_domain):
     if type(enabled) is not bool:
-        raise ValueError('LOCAL_REFERENCE_PREARM_FLAG_INVALID')
+        raise ValueError("LOCAL_REFERENCE_PREARM_FLAG_INVALID")
     if enabled and (channel is None or clock_domain is None):
-        raise ValueError('LOCAL_REFERENCE_PREARM_SOURCE_REQUIRED')
-    return ['--local-reference-prearm'] if enabled else []
+        raise ValueError("LOCAL_REFERENCE_PREARM_SOURCE_REQUIRED")
+    return ["--local-reference-prearm"] if enabled else []
 
 
 # 功能：
@@ -370,25 +380,37 @@ def _local_reference_arguments(enabled, channel, clock_domain):
 # 输出：
 #   arguments：执行器参数列表；合同依赖不完整时拒绝。
 def _executor_contract_arguments(checkpoint, actions, semantic, vehicle, control_dir, timeouts):
-    names = ('--checkpoint-timeout-seconds', '--runtime-hold-timeout-seconds',
-             '--runtime-decision-timeout-seconds', '--runtime-replan-hold-seconds')
+    names = (
+        "--checkpoint-timeout-seconds",
+        "--runtime-hold-timeout-seconds",
+        "--runtime-decision-timeout-seconds",
+        "--runtime-replan-hold-seconds",
+    )
     if type(timeouts) is not tuple or len(timeouts) != len(names):
-        raise ValueError('EXECUTOR_CONTRACT_TIMEOUTS_INVALID')
+        raise ValueError("EXECUTOR_CONTRACT_TIMEOUTS_INVALID")
     for name, value in zip(names, timeouts, strict=True):
-        _runtime_number(value, name, .001, 3600)
+        _runtime_number(value, name, 0.001, 3600)
     if (actions is not None or control_dir is not None) and checkpoint is None:
-        raise ValueError('EXECUTOR_CHECKPOINT_BINDING_REQUIRED')
+        raise ValueError("EXECUTOR_CHECKPOINT_BINDING_REQUIRED")
     arguments = []
     if checkpoint is not None:
-        arguments.extend(['--checkpoint-contract', str(checkpoint), names[0], str(timeouts[0])])
+        arguments.extend(["--checkpoint-contract", str(checkpoint), names[0], str(timeouts[0])])
     if actions is not None:
-        arguments.extend(['--runtime-action-contract', str(actions)])
+        arguments.extend(["--runtime-action-contract", str(actions)])
     if control_dir is not None:
         if semantic is None or vehicle is None:
-            raise ValueError('EXECUTOR_REPLAN_ASSET_BINDING_REQUIRED')
+            raise ValueError("EXECUTOR_REPLAN_ASSET_BINDING_REQUIRED")
         check_plain_plugin_path(control_dir)
-        arguments.extend(['--runtime-control-dir', str(control_dir), '--semantic', str(semantic),
-                          '--vehicle-metadata', str(vehicle)])
+        arguments.extend(
+            [
+                "--runtime-control-dir",
+                str(control_dir),
+                "--semantic",
+                str(semantic),
+                "--vehicle-metadata",
+                str(vehicle),
+            ]
+        )
         for name, value in zip(names[1:], timeouts[1:], strict=True):
             arguments.extend([name, str(value)])
     return arguments
@@ -403,36 +425,43 @@ def _executor_contract_arguments(checkpoint, actions, semantic, vehicle, control
 #   None：绑定不一致或训练专用动作进入产品执行时拒绝启动。
 def _validate_execution_contract_binding(checkpoints, actions, route, contract_id, teacher_payload):
     if type(teacher_payload) is not bool:
-        raise ValueError('EXECUTOR_TEACHER_MODE_INVALID')
+        raise ValueError("EXECUTOR_TEACHER_MODE_INVALID")
     if checkpoints is None:
         if actions is not None:
-            raise ValueError('EXECUTOR_CHECKPOINT_BINDING_REQUIRED')
+            raise ValueError("EXECUTOR_CHECKPOINT_BINDING_REQUIRED")
         return None
     checkpoints = RuntimeCheckpointContract.model_validate(checkpoints.model_dump(), strict=True)
     if checkpoints.contract_id != contract_id:
-        raise ValueError('EXECUTOR_CHECKPOINT_MISSION_MISMATCH')
+        raise ValueError("EXECUTOR_CHECKPOINT_MISSION_MISMATCH")
     by_id, task_ids, point_indices = {}, set(), set()
     for checkpoint in checkpoints.checkpoints:
         index = checkpoint.track_point_index
-        if (checkpoint.checkpoint_id in by_id or checkpoint.task_id in task_ids
-                or index in point_indices or index >= len(route.node_ids)
-                or route.node_ids[index] != checkpoint.target_node):
-            raise ValueError('EXECUTOR_CHECKPOINT_ROUTE_MISMATCH')
+        if (
+            checkpoint.checkpoint_id in by_id
+            or checkpoint.task_id in task_ids
+            or index in point_indices
+            or index >= len(route.node_ids)
+            or route.node_ids[index] != checkpoint.target_node
+        ):
+            raise ValueError("EXECUTOR_CHECKPOINT_ROUTE_MISMATCH")
         by_id[checkpoint.checkpoint_id] = checkpoint
         task_ids.add(checkpoint.task_id)
         point_indices.add(index)
     if actions is not None:
         actions = RuntimeActionExecutionContract.model_validate(actions.model_dump(), strict=True)
         if actions.contract_id != contract_id:
-            raise ValueError('EXECUTOR_ACTION_MISSION_MISMATCH')
-        if (any(step.action.startswith('training.') for step in actions.steps)
-                and not teacher_payload):
-            raise ValueError('TRAINING_PAYLOAD_ACTION_REQUIRES_EXPLICIT_TEACHER_COLLECTION')
+            raise ValueError("EXECUTOR_ACTION_MISSION_MISMATCH")
+        if (
+            any(step.action.startswith("training.") for step in actions.steps)
+            and not teacher_payload
+        ):
+            raise ValueError("TRAINING_PAYLOAD_ACTION_REQUIRES_EXPLICIT_TEACHER_COLLECTION")
         for step in actions.steps:
-            if step.trigger == 'checkpoint' and (
-                    step.checkpoint_id not in by_id
-                    or step.target_node != by_id[step.checkpoint_id].target_node):
-                raise ValueError('EXECUTOR_ACTION_CHECKPOINT_MISMATCH')
+            if step.trigger == "checkpoint" and (
+                step.checkpoint_id not in by_id
+                or step.target_node != by_id[step.checkpoint_id].target_node
+            ):
+                raise ValueError("EXECUTOR_ACTION_CHECKPOINT_MISMATCH")
     return None
 
 
@@ -919,9 +948,7 @@ def _spawn_clearance_preflight(
             _is_tolerated_landing_contact(
                 phase="PREFLIGHT", primitive_name=name, clearance_m=clearance
             )
-            and _landing_contact_from_above(
-                primitive, center, float(radius), float(half_height)
-            )
+            and _landing_contact_from_above(primitive, center, float(radius), float(half_height))
         ):
             collisions.append((clearance, name))
     if not clearances:
@@ -936,15 +963,12 @@ def _spawn_clearance_preflight(
         "minimum_clearance_m": minimum_clearance,
         "nearest_primitive": nearest_primitive,
         "blocking_primitives": [
-            {"name": name, "clearance_m": clearance}
-            for clearance, name in sorted(collisions)
+            {"name": name, "clearance_m": clearance} for clearance, name in sorted(collisions)
         ],
     }
     if collisions:
         clearance, name = min(collisions, key=lambda item: item[0])
-        raise SimulationRuntimeError(
-            f"PREFLIGHT_SPAWN_COLLISION:{name}:{clearance:.6f}"
-        )
+        raise SimulationRuntimeError(f"PREFLIGHT_SPAWN_COLLISION:{name}:{clearance:.6f}")
     return receipt
 
 
@@ -1239,8 +1263,8 @@ def _runtime_snapshot_writer_complete(summary: dict[str, Any] | None) -> bool:
     complete = bool(
         isinstance(summary, dict)
         and all(type(summary.get(key)) is int and summary[key] >= 0 for key in count_fields)
-        and summary.get("schema_version") in {
-            "dronedream.runtime-snapshot-writer.v1", "dronedream.runtime-snapshot-writer.v2"}
+        and summary.get("schema_version")
+        in {"dronedream.runtime-snapshot-writer.v1", "dronedream.runtime-snapshot-writer.v2"}
         and summary.get("complete") is True
         and summary.get("issue_code") is None
         and summary.get("rejected_count") == 0
@@ -1252,9 +1276,11 @@ def _runtime_snapshot_writer_complete(summary: dict[str, Any] | None) -> bool:
     )
     if complete and summary.get("schema_version") == "dronedream.runtime-snapshot-writer.v2":
         images = summary.get("model_image_writer")
-        complete = bool(isinstance(images, dict)
-                        and images.get("schema_version") == "dronedream.runtime-snapshot-writer.v1"
-                        and _runtime_snapshot_writer_complete(images))
+        complete = bool(
+            isinstance(images, dict)
+            and images.get("schema_version") == "dronedream.runtime-snapshot-writer.v1"
+            and _runtime_snapshot_writer_complete(images)
+        )
     return complete
 
 
@@ -1689,7 +1715,7 @@ def _gazebo_image_png(
 ) -> bytes:
     """Encode a bounded Gazebo RGB/RGBA frame without an image dependency."""
 
-    from .rgb_input_quality import freeze_gazebo_rgb
+    from .rgb_quality import freeze_gazebo_rgb
 
     message = freeze_gazebo_rgb(message)
     width, height = message.width, message.height
@@ -1760,7 +1786,7 @@ def _gazebo_image_model_payload(
         raise ValueError("Gazebo model frame dimensions are invalid")
     import io
 
-    from .rgb_input_quality import decode_gazebo_rgb
+    from .rgb_quality import decode_gazebo_rgb
 
     with decode_gazebo_rgb(message) as decoded, decoded.resize(output_size) as resized:
         rgb8 = resized.tobytes()
@@ -1788,7 +1814,7 @@ def _gazebo_semantic_label_png(
     libraries from turning a label map into weighted grayscale values.
     """
 
-    from .rgb_input_quality import freeze_gazebo_rgb
+    from .rgb_quality import freeze_gazebo_rgb
 
     message = freeze_gazebo_rgb(message)
     width, height = message.width, message.height
@@ -1837,7 +1863,8 @@ def _gazebo_semantic_label_png(
 #   model、camera：观察相机 SDF 与实际生成位置。
 def _live_camera_sdf(
     route_points: list[tuple[float, float, float]],
-    *, control_priority: bool = False,
+    *,
+    control_priority: bool = False,
 ) -> tuple[str, tuple[float, float, float]]:
     """Build a real Gazebo camera that frames the selected mission route."""
 
@@ -2024,8 +2051,10 @@ def _spawn_entity(
     orientation = ""
     if yaw_rad is not None:
         _runtime_number(yaw_rad, "spawn yaw", -math.pi, math.pi)
-        orientation = (f" orientation {{ w: {math.cos(yaw_rad / 2):.12g} "
-                       f"x: 0 y: 0 z: {math.sin(yaw_rad / 2):.12g} }}")
+        orientation = (
+            f" orientation {{ w: {math.cos(yaw_rad / 2):.12g} "
+            f"x: 0 y: 0 z: {math.sin(yaw_rad / 2):.12g} }}"
+        )
     source_digest = _sha256(sdf_path)
     request = (
         f"sdf_filename: {json.dumps(str(sdf_path), ensure_ascii=False)} "
@@ -2128,8 +2157,7 @@ def _detach_payload_before_flight(
     while time.monotonic() < deadline:
         if gazebo_process is not None and gazebo_process.poll() is not None:
             raise SimulationRuntimeError(
-                "GAZEBO_EXITED_DURING_PAYLOAD_PREFLIGHT: "
-                f"exit_code={gazebo_process.returncode}"
+                f"GAZEBO_EXITED_DURING_PAYLOAD_PREFLIGHT: exit_code={gazebo_process.returncode}"
             )
         result = _run([gz_binary, "topic", "-l"], env=env, timeout=5)
         observed_topics = {line.strip() for line in result.stdout.splitlines() if line.strip()}
@@ -2144,7 +2172,8 @@ def _detach_payload_before_flight(
         # 服务已经注册不代表物理线程已经完成相机/渲染冷启动。
         # 连续推进至少一秒后再开始命令期限；单次回读可能发生在渲染冷启动阻塞前。
         # 此处只确认物理线程活性，不把就绪快照当作餐包已经分离的证据。
-        from .payload_state_query import query_attachment_state
+        from .payload_query import query_attachment_state
+
         _runtime_number(readiness_timeout, "payload physics readiness timeout", 0.001, 300)
         ready_deadline = time.monotonic() + readiness_timeout
         ready_attempts = 0
@@ -2162,8 +2191,7 @@ def _detach_payload_before_flight(
         while (remaining := ready_deadline - time.monotonic()) >= 0.5:
             if gazebo_process is not None and gazebo_process.poll() is not None:
                 raise SimulationRuntimeError(
-                    "GAZEBO_EXITED_DURING_PAYLOAD_PREFLIGHT: "
-                    f"exit_code={gazebo_process.returncode}"
+                    f"GAZEBO_EXITED_DURING_PAYLOAD_PREFLIGHT: exit_code={gazebo_process.returncode}"
                 )
             ready_attempts += 1
             try:
@@ -2196,18 +2224,28 @@ def _detach_payload_before_flight(
                 previous_iteration = None
                 advancing_samples = 0
             time.sleep(min(0.1, max(0.0, ready_deadline - time.monotonic())))
-        if (ready_since is None or advancing_samples < 3
-                or time.monotonic() >= ready_deadline
-                or time.monotonic() - ready_since < 1.0):
+        if (
+            ready_since is None
+            or advancing_samples < 3
+            or time.monotonic() >= ready_deadline
+            or time.monotonic() - ready_since < 1.0
+        ):
             raise SimulationRuntimeError(
                 f"PAYLOAD_PHYSICS_NOT_READY: no advancing physics snapshot; {last_error}"
             )
         evidence = _detach_payload_with_snapshot(
-            gz_binary, detach_topic=detach_topic, output_topic=output_topic,
-            state_service=state_service, env=env, timeout=timeout,
+            gz_binary,
+            detach_topic=detach_topic,
+            output_topic=output_topic,
+            state_service=state_service,
+            env=env,
+            timeout=timeout,
         )
-        evidence.update(initialization_snapshot=initial, readiness_attempts=ready_attempts,
-                        readiness_advancing_samples=advancing_samples)
+        evidence.update(
+            initialization_snapshot=initial,
+            readiness_attempts=ready_attempts,
+            readiness_advancing_samples=advancing_samples,
+        )
         return evidence
 
     command_deadline = time.monotonic() + max(9.0, timeout)
@@ -2320,7 +2358,7 @@ def _confirm_payload_attached_before_flight(
     timeout: float = 240.0,
     gazebo_process: subprocess.Popen[str] | None = None,
 ) -> dict[str, object]:
-    from .payload_state_query import query_attachment_state
+    from .payload_query import query_attachment_state
 
     _runtime_number(timeout, "payload attachment readiness timeout", 0.001, 300)
     deadline = time.monotonic() + timeout
@@ -2330,8 +2368,7 @@ def _confirm_payload_attached_before_flight(
     while (remaining := deadline - time.monotonic()) >= 0.5:
         if gazebo_process is not None and gazebo_process.poll() is not None:
             raise SimulationRuntimeError(
-                "GAZEBO_EXITED_DURING_PAYLOAD_PREFLIGHT: "
-                f"exit_code={gazebo_process.returncode}"
+                f"GAZEBO_EXITED_DURING_PAYLOAD_PREFLIGHT: exit_code={gazebo_process.returncode}"
             )
         attempts += 1
         try:
@@ -2370,10 +2407,15 @@ def _confirm_payload_attached_before_flight(
 # 功能：重复发送幂等卸载请求，并用两个推进中的物理时步确认真实分离；不依赖一次性事件。
 # 输入：当前运行的主题、只读服务、环境和总时限；输出：逐次命令及原生查询证据。
 def _detach_payload_with_snapshot(
-    gz_binary: str, *, detach_topic: str, output_topic: str, state_service: str,
-    env: dict[str, str], timeout: float,
+    gz_binary: str,
+    *,
+    detach_topic: str,
+    output_topic: str,
+    state_service: str,
+    env: dict[str, str],
+    timeout: float,
 ) -> dict[str, object]:
-    from .payload_state_query import query_attachment_state
+    from .payload_query import query_attachment_state
 
     deadline = time.monotonic() + timeout
     attempts: list[dict[str, object]] = []
@@ -2382,22 +2424,31 @@ def _detach_payload_with_snapshot(
         attempt: dict[str, object] = {"attempt": len(attempts) + 1}
         attempts.append(attempt)
         try:
-            publisher = _run([gz_binary, "topic", "-t", detach_topic,
-                              "-m", "gz.msgs.Empty", "-p", ""],
-                             env=env, timeout=min(3.0, remaining))
+            publisher = _run(
+                [gz_binary, "topic", "-t", detach_topic, "-m", "gz.msgs.Empty", "-p", ""],
+                env=env,
+                timeout=min(3.0, remaining),
+            )
             attempt["publisher_exit_code"] = publisher.returncode
             remaining = deadline - time.monotonic()
             if publisher.returncode != 0 or remaining <= 0:
                 previous_iteration = None
                 continue
-            snapshot = query_attachment_state(gz_binary, service=state_service,
-                                              env=env, timeout=min(2.5, remaining))
+            snapshot = query_attachment_state(
+                gz_binary, service=state_service, env=env, timeout=min(2.5, remaining)
+            )
             attempt["snapshot"] = snapshot
             if snapshot["detached"]:
                 if previous_iteration is not None and snapshot["iteration"] > previous_iteration:
-                    return {"confirmed": True, "detached": True, "detach_topic": detach_topic,
-                            "output_topic": output_topic, "state_service": state_service,
-                            "state_readback_source": snapshot["source"], "attempts": attempts}
+                    return {
+                        "confirmed": True,
+                        "detached": True,
+                        "detach_topic": detach_topic,
+                        "output_topic": output_topic,
+                        "state_service": state_service,
+                        "state_readback_source": snapshot["source"],
+                        "attempts": attempts,
+                    }
                 previous_iteration = snapshot["iteration"]
             else:
                 previous_iteration = None
@@ -2431,7 +2482,8 @@ def _require_payload_placement_service(
         try:
             result = _run(
                 [gz_binary, "service", "-i", "-s", service],
-                env=env, timeout=min(3.0, remaining),
+                env=env,
+                timeout=min(3.0, remaining),
             )
         except subprocess.TimeoutExpired:
             result = None
@@ -2442,14 +2494,23 @@ def _require_payload_placement_service(
                 if line.strip().startswith("tcp://")
             ]
             if providers:
-                if len(providers) != 1 or len(providers[0]) != 3 or providers[0][1:] != (
-                    "gz.msgs.Pose", "gz.msgs.Boolean",
+                if (
+                    len(providers) != 1
+                    or len(providers[0]) != 3
+                    or providers[0][1:]
+                    != (
+                        "gz.msgs.Pose",
+                        "gz.msgs.Boolean",
+                    )
                 ):
                     raise SimulationRuntimeError(
-                        "payload placement service providers are incompatible")
+                        "payload placement service providers are incompatible"
+                    )
                 evidence = {
-                    "service": service, "request_type": providers[0][1],
-                    "response_type": providers[0][2], "attempts": attempts,
+                    "service": service,
+                    "request_type": providers[0][1],
+                    "response_type": providers[0][2],
+                    "attempts": attempts,
                     "discovered": True,
                 }
                 return evidence
@@ -2968,6 +3029,7 @@ def _resolve_controlled_vehicle_pose(
     vehicle_name: str,
     collision_center_offset_model_m: tuple[float, float, float],
     frames: dict,
+    map_telemetry: dict | None = None,
 ) -> tuple[tuple[float, float, float], str, str, list[str]] | None:
     """Exact composed centre expressed in the existing evidence convention.
 
@@ -2986,6 +3048,10 @@ def _resolve_controlled_vehicle_pose(
     if selected is None:
         return None
     model, canonical, selected_name, candidate_names = selected
+    if map_telemetry is not None:
+        map_telemetry["body_heading_deg"] = map_heading_deg(
+            model, canonical, frames["canonical_at_rest"]
+        )
     center = collision_center_from_canonical(
         model_world=model,
         canonical_in_model=canonical,
@@ -3004,11 +3070,19 @@ def _resolve_controlled_vehicle_pose(
 
 # 功能：绑定深度静态表面到本轮实际世界；输入原世界、语义路径及已固定摘要；输出启动参数。
 def _depth_worker_map_arguments(
-    world_sdf: Path, semantic_path: Path, input_hashes: dict[Path, str],
+    world_sdf: Path,
+    semantic_path: Path,
+    input_hashes: dict[Path, str],
 ) -> list[str]:
     """Pass the run's actual world identity to static depth-surface classification."""
-    return ["--semantic", str(semantic_path), "--static-world", str(world_sdf),
-            "--static-world-sha256", input_hashes[world_sdf]]
+    return [
+        "--semantic",
+        str(semantic_path),
+        "--static-world",
+        str(world_sdf),
+        "--static-world-sha256",
+        input_hashes[world_sdf],
+    ]
 
 
 # 功能：
@@ -3137,7 +3211,7 @@ def run_px4_gazebo_track(
     development_depth_drop_after_seconds: float | None = None,
     development_depth_drop_duration_seconds: float | None = None,
     development_payload_collection: bool = False,
-    asset_payload_qualification: bool = False,
+    payload_qualification: bool = False,
     record_learning_observations: bool = False,
     learning_image_size: tuple[int, int] = (224, 128),
     simulation_teacher_control: bool = False,
@@ -3160,16 +3234,23 @@ def run_px4_gazebo_track(
     """Execute one route; success requires runtime state and evidence, not process exit alone."""
 
     executor_options = _validated_executor_options(executor_extra_args)
-    if type(asset_payload_qualification) is not bool or (asset_payload_qualification and (
-        not independent_route_control or simulation_teacher_control
-        or development_payload_collection or simulation_training_channel is not None
-        or local_navigation_provider is not None or checkpoint_contract_path is None
-        or runtime_action_contract_path is None
-        or development_depth_drop_after_seconds is not None
-    )):
-        raise ValueError('ASSET_QUALIFICATION_REQUIRES_NATIVE_BOUND_PHYSICAL_COURSE')
+    if type(payload_qualification) is not bool or (
+        payload_qualification
+        and (
+            not independent_route_control
+            or simulation_teacher_control
+            or development_payload_collection
+            or simulation_training_channel is not None
+            or local_navigation_provider is not None
+            or checkpoint_contract_path is None
+            or runtime_action_contract_path is None
+            or development_depth_drop_after_seconds is not None
+        )
+    ):
+        raise ValueError("ASSET_QUALIFICATION_REQUIRES_NATIVE_BOUND_PHYSICAL_COURSE")
     local_reference_arguments = _local_reference_arguments(
-        local_reference_prearm, localization_source_channel, native_source_clock_domain)
+        local_reference_prearm, localization_source_channel, native_source_clock_domain
+    )
     if native_source_clock_domain is not None and (
         type(native_source_clock_domain) is not str
         or not re.fullmatch(r"px4-gz-sitl:[a-zA-Z0-9_-]{1,100}", native_source_clock_domain)
@@ -3181,11 +3262,20 @@ def run_px4_gazebo_track(
         != (run_dir / "runtime-state" / "localization-source.json").absolute()
     ):
         raise ValueError("LOCALIZATION_SOURCE_RUN_BINDING_INVALID")
-    contract_timeouts = (checkpoint_timeout_seconds, runtime_hold_timeout_seconds,
-                         runtime_decision_timeout_seconds, runtime_replan_hold_seconds)
-    _executor_contract_arguments(checkpoint_contract_path, runtime_action_contract_path,
-                                 semantic_path, vehicle_metadata_path, runtime_control_dir,
-                                 contract_timeouts)
+    contract_timeouts = (
+        checkpoint_timeout_seconds,
+        runtime_hold_timeout_seconds,
+        runtime_decision_timeout_seconds,
+        runtime_replan_hold_seconds,
+    )
+    _executor_contract_arguments(
+        checkpoint_contract_path,
+        runtime_action_contract_path,
+        semantic_path,
+        vehicle_metadata_path,
+        runtime_control_dir,
+        contract_timeouts,
+    )
     heading_policy = executor_options.get("--heading-policy", heading_policy)
     if "--maximum-yaw-rate-deg-s" in executor_options:
         maximum_yaw_rate_deg_s = float(executor_options["--maximum-yaw-rate-deg-s"])
@@ -3220,13 +3310,18 @@ def run_px4_gazebo_track(
     if type(multimodal_dataset_maximum_mib) is not int:
         raise ValueError("multimodal dataset quota must be an integer")
     _runtime_number(multimodal_record_period_seconds, "recording period", 0.05, 10)
-    from .route_control_mode import validate_route_control_mode
-    validate_route_control_mode(enabled=independent_route_control,
+    from .route_control import validate_route_control_mode
+
+    validate_route_control_mode(
+        enabled=independent_route_control,
         model_required=local_navigation_control_authority_required,
-        provider=local_navigation_provider, hybrid=bounded_hybrid_control,
-        teacher=simulation_teacher_control, training=simulation_training_channel is not None,
+        provider=local_navigation_provider,
+        hybrid=bounded_hybrid_control,
+        teacher=simulation_teacher_control,
+        training=simulation_training_channel is not None,
         fusion=simulation_fusion_inputs is not None and local_reference_prearm,
-        heading=heading_policy)
+        heading=heading_policy,
+    )
     check_plain_plugin_path(run_dir)
     validate_camera_profile_choice(simulation_camera_profile, camera_source_model_sha256)
     # 教师采集与在线学习器均属显式训练；不能要求教师伪造一个互斥的学习器通道。
@@ -3258,11 +3353,20 @@ def run_px4_gazebo_track(
         simulation_camera_profile == "native" or simulation_training_channel is None
     ):
         raise ValueError("render warmup requires explicit source-bound visual training")
-    if simulation_camera_profile != "native" and not independent_route_control and (
-        (not camera_training_authorized and local_policy_trial_path is None)
-        or (not local_navigation_visual_enabled and not (
-            simulation_training_channel is not None and multimodal_dataset_root is not None
-            and localization_source_channel is not None))
+    if (
+        simulation_camera_profile != "native"
+        and not independent_route_control
+        and (
+            (not camera_training_authorized and local_policy_trial_path is None)
+            or (
+                not local_navigation_visual_enabled
+                and not (
+                    simulation_training_channel is not None
+                    and multimodal_dataset_root is not None
+                    and localization_source_channel is not None
+                )
+            )
+        )
     ):
         raise ValueError(
             "camera stream profile is restricted to explicit visual simulation training"
@@ -3329,7 +3433,7 @@ def run_px4_gazebo_track(
     ):
         raise ValueError("visual local navigation requires a model provider")
     if local_navigation_visual_enabled:
-        from .model_image_cache import require_model_image_runtime
+        from .image_cache import require_model_image_runtime
 
         require_model_image_runtime()
     if (
@@ -3373,7 +3477,8 @@ def run_px4_gazebo_track(
         raise ValueError("local navigation fallback provider must differ from primary")
     if local_navigation_provider == "local-policy":
         if not local_policy_package_paths or not (
-            local_policy_qualification_paths or local_policy_simulation_admission_paths
+            local_policy_qualification_paths
+            or local_policy_simulation_admission_paths
             or local_policy_trial_path
         ):
             raise ValueError(
@@ -3393,14 +3498,19 @@ def run_px4_gazebo_track(
         if local_navigation_provider != "local-policy":
             raise ValueError("SIMULATION_TRIAL_LOCAL_POLICY_REQUIRED")
         trial_permit = validate_trial_configuration(
-            local_policy_trial_path, local_policy_package_paths, semantic_path,
+            local_policy_trial_path,
+            local_policy_package_paths,
+            semantic_path,
             _runtime_contract(vehicle_metadata_path, VehicleAsset),
             qualifications=local_policy_qualification_paths,
             admissions=local_policy_simulation_admission_paths,
             fallback=local_navigation_fallback_provider,
-            incompatible=(development_payload_collection or simulation_teacher_control
-                          or simulation_training_channel is not None
-                          or not local_navigation_control_authority_required),
+            incompatible=(
+                development_payload_collection
+                or simulation_teacher_control
+                or simulation_training_channel is not None
+                or not local_navigation_control_authority_required
+            ),
         )
     # 显式、已验证的本地模型仿真试用可比较真实传感器配置；不能外推成
     # 已验收相机、真机资格或训练权限。来源摘要、光学参数和实际尺寸仍逐项校验。
@@ -3412,28 +3522,34 @@ def run_px4_gazebo_track(
     ):
         raise ValueError("camera stream profile requires a verified visual simulation trial")
     if simulation_fusion_inputs is not None:
-        from .map_fusion_experiment import read_map_fusion_experiment
+        from .fusion_experiment import read_map_fusion_experiment
 
         fusion = read_map_fusion_experiment(simulation_fusion_inputs)
-        if ((trial_permit is None and not independent_route_control) or not local_reference_prearm
-                or Path(fusion["run_dir"]).resolve() != run_dir.resolve()
-                or Path(fusion["world_sdf"]).resolve() != world_sdf.resolve()
-                or Path(fusion["semantic_path"]).resolve() != semantic_path.resolve()
-                or native_source_clock_domain != "px4-gz-sitl:" + fusion["run_name"]):
+        if (
+            (trial_permit is None and not independent_route_control)
+            or not local_reference_prearm
+            or Path(fusion["run_dir"]).resolve() != run_dir.resolve()
+            or Path(fusion["world_sdf"]).resolve() != world_sdf.resolve()
+            or Path(fusion["semantic_path"]).resolve() != semantic_path.resolve()
+            or native_source_clock_domain != "px4-gz-sitl:" + fusion["run_name"]
+        ):
             raise ValueError("SIMULATION_FUSION_RUN_BINDING_INVALID")
     if development_payload_collection:
         if simulation_teacher_control and (
-                checkpoint_contract_path is None or runtime_action_contract_path is None):
+            checkpoint_contract_path is None or runtime_action_contract_path is None
+        ):
             raise ValueError("payload teacher requires bound checkpoint and action contracts")
         payload_collection_mode(
-            provider=local_navigation_provider, teacher=simulation_teacher_control,
+            provider=local_navigation_provider,
+            teacher=simulation_teacher_control,
             recording=record_learning_observations,
             model_authority=local_navigation_control_authority_required,
             model_packages=bool(local_policy_package_paths),
             admission=bool(local_policy_simulation_admission_paths),
             qualification=bool(local_policy_qualification_paths),
             multimodal=multimodal_dataset_root is not None,
-            fallback=local_navigation_fallback_provider is not None)
+            fallback=local_navigation_fallback_provider is not None,
+        )
     runtime_cpu_affinity = _runtime_cpu_affinity_plan(
         local_policy_enabled=local_navigation_provider == "local-policy",
     )
@@ -3489,10 +3605,12 @@ def run_px4_gazebo_track(
     if bounded_hybrid_control:
         from .hybrid_control import require_hybrid_provider
 
-        require_hybrid_provider(provider=local_navigation_provider,
+        require_hybrid_provider(
+            provider=local_navigation_provider,
             model_authority=local_navigation_control_authority_required,
             teacher_control=simulation_teacher_control,
-            training_channel=simulation_training_channel)
+            training_channel=simulation_training_channel,
+        )
         required_executor_flags.update({"--bounded-hybrid-control", "--hybrid-route-sha256"})
     if local_navigation_control_authority_required:
         required_executor_flags.update(
@@ -3529,10 +3647,15 @@ def run_px4_gazebo_track(
     route = _runtime_contract(route_path, GraphRoute)
     _validate_execution_contract_binding(
         _runtime_contract(checkpoint_contract_path, RuntimeCheckpointContract)
-        if checkpoint_contract_path is not None else None,
+        if checkpoint_contract_path is not None
+        else None,
         _runtime_contract(runtime_action_contract_path, RuntimeActionExecutionContract)
-        if runtime_action_contract_path is not None else None,
-        route, contract_id, simulation_teacher_control and development_payload_collection)
+        if runtime_action_contract_path is not None
+        else None,
+        route,
+        contract_id,
+        simulation_teacher_control and development_payload_collection,
+    )
     track = _runtime_contract(track_path, Px4Track)
     clearance = _runtime_contract(clearance_path, RouteClearanceReport)
     if not clearance.accepted or clearance.route_sha256 != sha256_json(route):
@@ -3572,7 +3695,9 @@ def run_px4_gazebo_track(
     collision_offset = resolve_vehicle_collision_center_offset(selected_vehicle)
     grounded_root = resolve_grounded_vehicle_model_root(semantic, selected_vehicle)
     if model_root != (grounded_root.x, grounded_root.y, grounded_root.z) or (
-        offset_east, offset_north, offset_up
+        offset_east,
+        offset_north,
+        offset_up,
     ) != (
         collision_offset.x,
         collision_offset.y,
@@ -3598,18 +3723,24 @@ def run_px4_gazebo_track(
     )
     payload_deployment = None
     if payload_spawn is not None:
-        from .simulation_payload_runtime import prepare_payload_runtime
+        from .payload_runtime import prepare_payload_runtime
 
         # 放置人员的物理操作使用独立、摘要绑定的原生组件；不回退旧的单纯位置传送。
-        placement_root = executor_path.parent / 'payload-placement'
+        placement_root = executor_path.parent / "payload-placement"
         if source_training:
-            placement_root = Path(os.environ.get('DRONEDREAM_PAYLOAD_PLACEMENT_RUNTIME',
-                                                str(placement_root)))
+            placement_root = Path(
+                os.environ.get("DRONEDREAM_PAYLOAD_PLACEMENT_RUNTIME", str(placement_root))
+            )
         payload_deployment = prepare_payload_runtime(
-            payload_sdf=Path(payload_spawn['sdf_path']), runtime_root=placement_root,
-            output=run_dir / 'payload-placement',
-            source_root=(Path(__file__).resolve().parents[2] / 'native/payload_placement'
-                         if source_training else None))
+            payload_sdf=Path(payload_spawn["sdf_path"]),
+            runtime_root=placement_root,
+            output=run_dir / "payload-placement",
+            source_root=(
+                Path(__file__).resolve().parents[2] / "native/payload_placement"
+                if source_training
+                else None
+            ),
+        )
 
     trial_rootfs, px4_executable = _prepare_rootfs(px4_root, run_dir)
     copied_track = run_dir / "reference_track.json"
@@ -3639,10 +3770,8 @@ def run_px4_gazebo_track(
     runtime_evidence_writer_summary_path = run_dir / "runtime-evidence-writer-summary.json"
     runtime_snapshot_writer_summary_path = run_dir / "runtime-snapshot-writer-summary.json"
     development_depth_fault_path = run_dir / "development-depth-fault.json"
-    packaged_depth_worker_script = executor_path.with_name("runtime_depth_safety_worker.py")
-    source_depth_worker_script = (
-        Path(__file__).resolve().parents[2] / "scripts" / ("runtime_depth_safety_worker.py")
-    )
+    packaged_depth_worker_script = executor_path.with_name("perception.py")
+    source_depth_worker_script = Path(__file__).resolve().parents[2] / "scripts" / ("perception.py")
     depth_worker_script = _select_depth_worker(
         packaged_worker=packaged_depth_worker_script,
         source_worker=source_depth_worker_script,
@@ -3658,10 +3787,9 @@ def run_px4_gazebo_track(
     )
     depth_safety_supported = bool(
         not simulation_ground_truth_control
-        and
-        local_safety_supported
+        and local_safety_supported
         and depth_worker_script.is_file()
-        and "oakd-lite-depth" in selected_vehicle.sensors
+        and has_oakd_simulation_mount(vehicle_sdf, selected_vehicle.sensors)
     )
     if record_learning_observations and not depth_safety_supported:
         raise ValueError("learning observations require the native depth safety worker")
@@ -3675,7 +3803,8 @@ def run_px4_gazebo_track(
         raise ValueError("native sensor control requires the current native state channel executor")
     if depth_safety_supported and "--perception-health-channel" not in executor_help.stdout:
         raise ValueError(
-            "native sensor control requires the current perception health channel executor")
+            "native sensor control requires the current perception health channel executor"
+        )
     if "--runtime-phase-channel" not in executor_help.stdout:
         raise ValueError("simulation requires the current live phase channel executor")
     _require_local_navigation_sensor_runtime(
@@ -3720,13 +3849,19 @@ def run_px4_gazebo_track(
     copied_action_contract = None
     if runtime_action_contract_path is not None:
         copied_action_contract = run_dir / "runtime-actions.json"
-        hash_plugin_file(runtime_action_contract_path, limit=64 * 1024**2,
-                         destination=copied_action_contract)
+        hash_plugin_file(
+            runtime_action_contract_path, limit=64 * 1024**2, destination=copied_action_contract
+        )
         if _sha256(copied_action_contract) != input_hashes[runtime_action_contract_path]:
             raise SimulationRuntimeError("RUNTIME_STAGED_ACTION_CHANGED")
     contract_executor_arguments = _executor_contract_arguments(
-        copied_checkpoint_contract, copied_action_contract, semantic_path, vehicle_metadata_path,
-        runtime_control_dir, contract_timeouts)
+        copied_checkpoint_contract,
+        copied_action_contract,
+        semantic_path,
+        vehicle_metadata_path,
+        runtime_control_dir,
+        contract_timeouts,
+    )
 
     env = os.environ.copy()
     env.pop("DRONEDREAM_INDEPENDENT_ROUTE_CONTROL", None)
@@ -3767,21 +3902,25 @@ def run_px4_gazebo_track(
     with (run_dir / "mission-route.json").open("xb") as route_copy:
         route_copy.write(route_content)
     render_world = world_sdf
-    render_batching = None
-    camera_profile = None
+    static_render_batching = None
+    simulation_camera_profile = None
     if simulation_camera_profile != "native":
-        camera_profile = prepare_camera_profile(
+        simulation_camera_profile = prepare_camera_profile(
             source_models=px4_root / "Tools/simulation/gz/models",
             output=run_dir / "camera-profile",
             expected_source_sha256=camera_source_model_sha256,
             profile=simulation_camera_profile,
         )
     if batch_static_world_visuals:
-        render_world, render_batching = prepare_static_render_world(
+        render_world, static_render_batching = prepare_static_render_world(
             world_sdf, run_dir / "static-render-world"
         )
     resource_roots = [
-        *([Path(camera_profile["model_resource_root"])] if camera_profile else []),
+        *(
+            [Path(simulation_camera_profile["model_resource_root"])]
+            if simulation_camera_profile
+            else []
+        ),
         render_world.parent,
         world_sdf.parent,
         vehicle_sdf.parent / "models",
@@ -3798,13 +3937,15 @@ def run_px4_gazebo_track(
     _write_json(run_dir / "simulation-sensor-frames.json", sensor_frames)
     initial_sensor_yaw = None
     if simulation_fusion_inputs is not None and depth_safety_supported:
-        from .optical_map import compile_optical_map
-        from .simulation_start_view import select_simulation_start_view
+        from .start_view import select_simulation_start_view
+        from .terrain_optics import compile_gazebo_surfaces
 
-        optical_index, _, _ = compile_optical_map(
-            world_sdf, expected_world_sha256=input_hashes[world_sdf])
+        optical_index, _ = compile_gazebo_surfaces(
+            world_sdf, expected_world_sha256=input_hashes[world_sdf]
+        )
         start_view = select_simulation_start_view(
-            index=optical_index, frames=sensor_frames, model_root=model_root)
+            index=optical_index, frames=sensor_frames, model_root=model_root
+        )
         _write_json(run_dir / "initial-sensor-view.json", start_view)
         initial_sensor_yaw = start_view["selected_yaw_rad"]
         # 预测仅影响生成时朝向，不进入观测通道；原生回读与起飞净空检查完全保留。
@@ -3814,7 +3955,11 @@ def run_px4_gazebo_track(
             "GZ_CONFIG_PATH": f"/usr/share/gz:{env.get('GZ_CONFIG_PATH', '')}",
             "GZ_SIM_RESOURCE_PATH": ":".join(
                 (
-                    *((camera_profile["model_resource_root"],) if camera_profile else ()),
+                    *(
+                        (simulation_camera_profile["model_resource_root"],)
+                        if simulation_camera_profile
+                        else ()
+                    ),
                     str(render_world.parent),
                     str(world_sdf.parent),
                     str(vehicle_sdf.parent / "models"),
@@ -3851,7 +3996,8 @@ def run_px4_gazebo_track(
     )
     sensor_deployment = None
     if depth_safety_supported and (
-        simulation_teacher_control or local_navigation_control_authority_required
+        simulation_teacher_control
+        or local_navigation_control_authority_required
         or independent_route_control
     ):
         sensor_root = native_sensor_runtime or Path(
@@ -3872,17 +4018,28 @@ def run_px4_gazebo_track(
         )
         env.update(sensor_deployment["environment"])
     native_camera_clock = None
-    if (render_replica_runtime is None and (local_navigation_control_authority_required
-                                           or independent_route_control)
-            and (local_navigation_visual_enabled or localization_source_channel is not None)):
+    if (
+        render_replica_runtime is None
+        and (local_navigation_control_authority_required or independent_route_control)
+        and (local_navigation_visual_enabled or localization_source_channel is not None)
+    ):
         native_camera_clock = prepare_native_camera_clock(
-            runtime_root=Path(env.get("DRONEDREAM_NATIVE_CAMERA_CLOCK_RUNTIME",
-                                     str(executor_path.parent / "camera-clock"))),
+            runtime_root=Path(
+                env.get(
+                    "DRONEDREAM_NATIVE_CAMERA_CLOCK_RUNTIME",
+                    str(executor_path.parent / "camera-clock"),
+                )
+            ),
             server_config=Path(env["GZ_SIM_SERVER_CONFIG_PATH"]),
             rgb_topic=f"/world/{world_name}/model/{vehicle_name}/link/camera_link/sensor/IMX214/image",
-            depth_topic="/depth_camera", output=run_dir / "native-camera-clock",
-            source_root=(Path(__file__).resolve().parents[2] / "native/camera_clock"
-                         if source_training else None))
+            depth_topic="/depth_camera",
+            output=run_dir / "native-camera-clock",
+            source_root=(
+                Path(__file__).resolve().parents[2] / "native/camera_clock"
+                if source_training
+                else None
+            ),
+        )
         env.update(native_camera_clock["environment"])
     render_cache_deployment = None
     render_replica_deployment = None
@@ -3893,7 +4050,8 @@ def run_px4_gazebo_track(
                 server_config=Path(env["GZ_SIM_SERVER_CONFIG_PATH"]),
                 world_sdf=render_world,
                 vehicle_sdf=vehicle_sdf,
-                camera_sdf=Path(camera_profile["model_resource_root"]) / "OakD-Lite/model.sdf",
+                camera_sdf=Path(simulation_camera_profile["model_resource_root"])
+                / "OakD-Lite/model.sdf",
                 resource_paths=tuple(
                     Path(p) for p in env["GZ_SIM_RESOURCE_PATH"].split(os.pathsep)
                 ),
@@ -3930,7 +4088,10 @@ def run_px4_gazebo_track(
                 "px4_models": px4_root / "Tools/simulation/gz/models",
                 "ogre_media": Path("/usr/share/gz/gz-rendering8/ogre2/media"),
             },
-            assets={"camera": camera_profile["receipt"], "render_batching": render_batching},
+            assets={
+                "camera": simulation_camera_profile["receipt"],
+                "render_batching": static_render_batching,
+            },
             environment=env,
         )
         env.update(render_cache_deployment["environment"])
@@ -3977,6 +4138,16 @@ def run_px4_gazebo_track(
     # while child processes receive the explicit copy above.
     os.environ["GZ_PARTITION"] = partition
     os.environ["GZ_IP"] = "127.0.0.1"
+    gaussian_preview = os.environ.get("DRONEDREAM_GAZEBO_GAUSSIAN_PREVIEW") == "1"
+    _write_json(
+        run_dir / "gazebo-session.json",
+        {
+            "world": world_name,
+            "vehicle": vehicle_name,
+            "partition": partition,
+            "onboard_preview": "gaussian" if gaussian_preview else "native",
+        },
+    )
     route_points = [(point.x, point.y, point.z) for point in route.positions_m]
     estimated_seconds = sum(
         math.dist(first, second)
@@ -4012,8 +4183,10 @@ def run_px4_gazebo_track(
     closed_route = math.dist(route_points[0], route_points[-1]) <= 0.6
     goal_departure_observed = not closed_route
     goal_tracking_started_at: float | None = None
-    phase_channels = [run_dir / "runtime-control" / f"phase-{name}-channel.json"
-                      for name in ("independent", "identity", "control")]
+    phase_channels = [
+        run_dir / "runtime-control" / f"phase-{name}-channel.json"
+        for name in ("independent", "identity", "control")
+    ]
     independent_phase_monitor = SimulationPhaseMonitor(channel=phase_channels[0])
     diagnostic_phase_monitor = SimulationPhaseMonitor()
     phase_channel_outage_started_at: float | None = None
@@ -4186,11 +4359,13 @@ def run_px4_gazebo_track(
                 message, received_monotonic=received_at, received_unix_ms=received_at_unix_ms
             )
         dynamic_poses = dynamic_positions(message.pose)
+        map_telemetry = {}
         resolved_vehicle = _resolve_controlled_vehicle_pose(
             message.pose,
             vehicle_name=vehicle_name,
             collision_center_offset_model_m=(offset_east, offset_north, offset_up),
             frames=sensor_frames,
+            map_telemetry=map_telemetry,
         )
         if resolved_vehicle is None:
             return
@@ -4259,6 +4434,9 @@ def run_px4_gazebo_track(
                     "mode": "simulation",
                     "coordinate_frame": "gazebo-enu",
                     "elapsed_s": elapsed,
+                    "simulation_time_ns": scene_time_ns,
+                    **map_telemetry,
+                    "pose_received_monotonic_s": received_at,
                     "east_m": east,
                     "north_m": north,
                     "up_m": up,
@@ -4360,13 +4538,10 @@ def run_px4_gazebo_track(
                         # swap; keep the absolute one-metre guard while the new
                         # transform settles instead of anchoring to its first
                         # transient sample.
-                        identity_estimator_reset_settling_until_unix_ms = (
-                            now_unix_ms + 1_500
-                        )
+                        identity_estimator_reset_settling_until_unix_ms = now_unix_ms + 1_500
                     identity_estimator_reset_settling_active = bool(
                         identity_estimator_reset_settling_until_unix_ms is not None
-                        and now_unix_ms
-                        <= identity_estimator_reset_settling_until_unix_ms
+                        and now_unix_ms <= identity_estimator_reset_settling_until_unix_ms
                     )
                     raw_identity_error_m = identity_alignment.raw_disagreement_m
                     identity_error_m = identity_alignment.time_aligned_disagreement_m
@@ -4400,9 +4575,7 @@ def run_px4_gazebo_track(
                     if is_new_identity_sample:
                         last_identity_tracking_sample_unix_ms = tracking_sample_unix_ms
                         if identity_estimator_reset_counter is not None:
-                            last_identity_estimator_reset_counter = (
-                                identity_estimator_reset_counter
-                            )
+                            last_identity_estimator_reset_counter = identity_estimator_reset_counter
                         if identity_fresh and identity_absolute_correction_bounded:
                             identity_mismatch_samples = 0
                             identity_stale_samples = 0
@@ -4804,7 +4977,8 @@ def run_px4_gazebo_track(
         )
         onboard_preview_worker = LatestPreviewWorker(
             lambda message: _write_bytes_atomic(
-                run_dir / "live-onboard.png", _gazebo_image_png(message))
+                run_dir / "live-onboard.png", _gazebo_image_png(message)
+            )
         )
         if source_training and depth_safety_supported:
             localization_truth = LocalizationTruthCapture(
@@ -4835,15 +5009,19 @@ def run_px4_gazebo_track(
             (run_dir / "depth-safety-worker.log").open("w", encoding="utf-8") as depth_worker_log,
             (run_dir / "render-replica.log").open("w", encoding="utf-8") as render_replica_log,
         ):
-            from .simulation_graphics_selection import select_render_process_environment
+            from .graphics_selection import select_render_process_environment
 
             selected_graphics_env, graphics_selection = select_render_process_environment(env)
             gazebo_env, graphics_lifetime = prepare_render_process_environment(
-                selected_graphics_env)
+                selected_graphics_env
+            )
             _write_json(
                 run_dir / "simulation-graphics-request.json",
-                {**graphics_request_evidence(gazebo_env), "driver_lifetime": graphics_lifetime,
-                 "selection_probe": graphics_selection},
+                {
+                    **graphics_request_evidence(gazebo_env),
+                    "driver_lifetime": graphics_lifetime,
+                    "selection_probe": graphics_selection,
+                },
             )
             gazebo = subprocess.Popen(
                 _with_runtime_cpu_affinity(
@@ -4889,11 +5067,13 @@ def run_px4_gazebo_track(
                 # Airframe and PX4 wait for verified preparation and subscription
                 # shutdown. Explicit depth preparation keeps its sensor-only rig
                 # in this same process until Gazebo exits, avoiding destroy/recreate.
-                warmup_camera = Path(camera_profile["model_resource_root"]) / "OakD-Lite/model.sdf"
+                warmup_camera = (
+                    Path(simulation_camera_profile["model_resource_root"]) / "OakD-Lite/model.sdf"
+                )
                 warmup_command = [
                     sys.executable,
                     "-m",
-                    "dronedream_agent_core.preflight_render_warmup",
+                    "dronedream_agent_core.render_warmup",
                     "--gz",
                     gz_binary,
                     "--world",
@@ -4903,7 +5083,7 @@ def run_px4_gazebo_track(
                     "--camera",
                     str(warmup_camera),
                     "--source-sha256",
-                    camera_profile["receipt"]["profiled_model_sha256"],
+                    simulation_camera_profile["receipt"]["profiled_model_sha256"],
                     "--position",
                     str(float(model_root[0])),
                     str(float(model_root[1])),
@@ -4931,7 +5111,7 @@ def run_px4_gazebo_track(
                 )
                 if warmup_result.returncode != 0 or not warmup_receipt_ready(
                     warmup_receipt,
-                    source_sha256=camera_profile["receipt"]["profiled_model_sha256"],
+                    source_sha256=simulation_camera_profile["receipt"]["profiled_model_sha256"],
                     include_depth=preflight_depth_warmup,
                 ):
                     raise SimulationRuntimeError("PREFLIGHT_RENDER_WARMUP_NOT_CONFIRMED")
@@ -4974,8 +5154,7 @@ def run_px4_gazebo_track(
             _write_json(run_dir / "vehicle_spawn.json", spawn_evidence)
             if payload_spawn is not None:
                 state_service = (
-                    f"/world/{world_name}/model/{payload_spawn['entity_name']}"
-                    "/attachment_state"
+                    f"/world/{world_name}/model/{payload_spawn['entity_name']}/attachment_state"
                 )
                 placement_service = _require_payload_placement_service(
                     gz_binary,
@@ -5016,12 +5195,16 @@ def run_px4_gazebo_track(
                 _write_json(run_dir / "payload_spawn.json", payload_evidence)
                 # 跨进程传递真实关节回执，不传可直接冒充物理状态的默认常量。
                 payload_preflight_path = run_dir / "payload-preflight-observation.json"
-                _write_json(payload_preflight_path, {
-                    "schema_version": "dronedream.payload-preflight-observation",
-                    "partition": env.get("GZ_PARTITION", ""), "world": world_name,
-                    "observed_at_unix_ms": int(time.time() * 1000),
-                    "observation": payload_preflight,
-                })
+                _write_json(
+                    payload_preflight_path,
+                    {
+                        "schema_version": "dronedream.payload-preflight-observation",
+                        "partition": env.get("GZ_PARTITION", ""),
+                        "world": world_name,
+                        "observed_at_unix_ms": int(time.time() * 1000),
+                        "observation": payload_preflight,
+                    },
+                )
                 env["PX4_GAZEBO_PAYLOAD_PREFLIGHT_PATH"] = str(payload_preflight_path)
                 env["PX4_GAZEBO_PAYLOAD_PREFLIGHT_SHA256"] = _sha256(payload_preflight_path)
             camera_ready = False
@@ -5029,8 +5212,7 @@ def run_px4_gazebo_track(
                 camera_sdf, camera_pose = _live_camera_sdf(
                     route_points,
                     control_priority=(
-                        local_navigation_control_authority_required
-                        or independent_route_control
+                        local_navigation_control_authority_required or independent_route_control
                     ),
                 )
                 camera_sdf_path = run_dir / "live-camera.sdf"
@@ -5078,7 +5260,7 @@ def run_px4_gazebo_track(
                         [
                             sys.executable,
                             "-m",
-                            "dronedream_agent_core.simulation_render_replica",
+                            "dronedream_agent_core.render_replica",
                             "--deployment",
                             str(run_dir / "render-replica/deployment.json"),
                             "--receipt",
@@ -5150,7 +5332,8 @@ def run_px4_gazebo_track(
                     f"{height:.12g}",
                     "--max-speed",
                     f"{min(local_max_speed_mps, trial_permit.maximum_speed_mps):.12g}"
-                    if trial_permit else f"{local_max_speed_mps:.12g}",
+                    if trial_permit
+                    else f"{local_max_speed_mps:.12g}",
                     "--max-acceleration",
                     f"{local_max_acceleration_mps2:.12g}",
                     "--required-clearance",
@@ -5161,25 +5344,42 @@ def run_px4_gazebo_track(
                 )
                 if native_camera_clock is not None:
                     onboard_rgb_topic = native_camera_clock["rgb_topic"]
-                    depth_worker_command.extend([
-                        "--native-camera-epoch", native_camera_clock["epoch"],
-                        "--depth-topic", native_camera_clock["depth_topic"]])
+                    depth_worker_command.extend(
+                        [
+                            "--native-camera-epoch",
+                            native_camera_clock["epoch"],
+                            "--depth-topic",
+                            native_camera_clock["depth_topic"],
+                        ]
+                    )
                 if native_source_clock_domain is not None:
-                    depth_worker_command.extend([
-                        "--native-source-clock-domain", native_source_clock_domain])
+                    depth_worker_command.extend(
+                        ["--native-source-clock-domain", native_source_clock_domain]
+                    )
                 if localization_source_channel is not None:
-                    depth_worker_command.extend([
-                        "--localization-source-channel", str(localization_source_channel)])
-                if (local_navigation_visual_enabled or multimodal_dataset_root is not None
-                        or independent_route_control):
+                    depth_worker_command.extend(
+                        ["--localization-source-channel", str(localization_source_channel)]
+                    )
+                if (
+                    local_navigation_visual_enabled
+                    or multimodal_dataset_root is not None
+                    or independent_route_control
+                ):
                     depth_worker_command.extend(["--rgb-topic", onboard_rgb_topic])
-                    if (simulation_training_channel is not None
-                            and not local_navigation_visual_enabled
-                            and localization_source_channel is not None
-                            and native_camera_clock is not None):
-                        depth_worker_command.append('--recording-only-rgb')
+                    if (
+                        simulation_training_channel is not None
+                        and not local_navigation_visual_enabled
+                        and localization_source_channel is not None
+                        and native_camera_clock is not None
+                    ):
+                        depth_worker_command.append("--recording-only-rgb")
                     if live_camera_enabled:
-                        gazebo_subscriptions.subscribe(Image, onboard_rgb_topic, on_onboard_frame)
+                        preview_topic = (
+                            "/dronedream/simulation/gaussian_rgb"
+                            if gaussian_preview
+                            else onboard_rgb_topic
+                        )
+                        gazebo_subscriptions.subscribe(Image, preview_topic, on_onboard_frame)
                 if render_replica_deployment is not None:
                     depth_worker_command.extend(
                         [
@@ -5238,9 +5438,15 @@ def run_px4_gazebo_track(
                         ]
                     )
                 if independent_route_control:
-                    depth_worker_command.extend(["--independent-route-control",
-                        "--qualified-route", str(route_path),
-                        "--qualified-clearance", str(clearance_path)])
+                    depth_worker_command.extend(
+                        [
+                            "--independent-route-control",
+                            "--qualified-route",
+                            str(route_path),
+                            "--qualified-clearance",
+                            str(clearance_path),
+                        ]
+                    )
                 if local_navigation_provider is not None:
                     depth_worker_command.extend(
                         [
@@ -5295,11 +5501,12 @@ def run_px4_gazebo_track(
                         )
                     if local_policy_trial_path is not None:
                         depth_worker_command.extend(
-                            ["--local-policy-trial", str(local_policy_trial_path)])
+                            ["--local-policy-trial", str(local_policy_trial_path)]
+                        )
                 # 测量权限也适用于无模型权限的显式教师，不能只在模型分支传递。
                 if development_payload_collection:
                     depth_worker_command.append("--development-payload-collection")
-                if camera_profile is not None:
+                if simulation_camera_profile is not None:
                     depth_worker_command.extend(
                         [
                             "--camera-profile-receipt",
@@ -5449,7 +5656,7 @@ def run_px4_gazebo_track(
             )
             processes.append(observer)
             if copied_checkpoint_contract is not None:
-                domain_action_server = subprocess.Popen(
+                action_server = subprocess.Popen(
                     _with_runtime_cpu_affinity(
                         [
                             "ros2",
@@ -5477,7 +5684,7 @@ def run_px4_gazebo_track(
                     text=True,
                     start_new_session=True,
                 )
-                processes.append(domain_action_server)
+                processes.append(action_server)
             safety_guard = subprocess.Popen(
                 _with_runtime_cpu_affinity(
                     [
@@ -5556,6 +5763,10 @@ def run_px4_gazebo_track(
                 executor_environment["DRONEDREAM_SIMULATION_ONBOARD_RGB_DATASET"] = str(
                     multimodal_dataset_root
                 )
+                executor_environment["DRONEDREAM_OBSERVATION_FLIGHT_ID"] = str(multimodal_flight_id)
+                executor_environment["DRONEDREAM_OBSERVATION_MAP_SHA256"] = input_hashes[
+                    semantic_path
+                ]
             executor = subprocess.Popen(
                 _with_runtime_cpu_affinity(
                     [
@@ -5578,11 +5789,19 @@ def run_px4_gazebo_track(
                         "--setpoint-rate-hz",
                         f"{1 / LOCAL_SETPOINT_PERIOD_SECONDS:g}",
                         *(["--simulation-teacher-control"] if simulation_teacher_control else []),
+                        *(
+                            ["--qualification-clock"]
+                            if simulation_ground_truth_control
+                            and "--qualification-clock" in executor_help.stdout
+                            else []
+                        ),
                         *(["--independent-route-control"] if independent_route_control else []),
-                        *(["--teacher-payload-checkpoints"]
-                          if simulation_teacher_control and development_payload_collection else []),
-                        *(["--asset-qualification-checkpoints"]
-                          if asset_payload_qualification else []),
+                        *(
+                            ["--teacher-payload-checkpoints"]
+                            if simulation_teacher_control and development_payload_collection
+                            else []
+                        ),
+                        *(["--asset-qualification-checkpoints"] if payload_qualification else []),
                         "--takeoff-timeout-seconds",
                         f"{SIMULATION_TAKEOFF_STABILITY_TIMEOUT_SECONDS:g}",
                         "--takeoff-climb-rate-m-s",
@@ -5613,8 +5832,11 @@ def run_px4_gazebo_track(
                         "20",
                         *heading_executor_arguments,
                         *contract_executor_arguments,
-                        *(argument for path in phase_channels
-                          for argument in ("--runtime-phase-channel", str(path))),
+                        *(
+                            argument
+                            for path in phase_channels
+                            for argument in ("--runtime-phase-channel", str(path))
+                        ),
                         "--log",
                         str(run_dir / "offboard_executor.log"),
                         *(
@@ -5638,8 +5860,11 @@ def run_px4_gazebo_track(
                                             / "native-state-channel.json"
                                         ),
                                         "--perception-health-channel",
-                                        str(run_dir / "runtime-control"
-                                            / "perception-health-channel.json"),
+                                        str(
+                                            run_dir
+                                            / "runtime-control"
+                                            / "perception-health-channel.json"
+                                        ),
                                     ]
                                     if depth_safety_supported
                                     else []
@@ -5652,8 +5877,15 @@ def run_px4_gazebo_track(
                                     if local_navigation_control_authority_required
                                     else []
                                 ),
-                                *(["--bounded-hybrid-control", "--hybrid-route-sha256",
-                                    sha256_json(route)] if bounded_hybrid_control else []),
+                                *(
+                                    [
+                                        "--bounded-hybrid-control",
+                                        "--hybrid-route-sha256",
+                                        sha256_json(route),
+                                    ]
+                                    if bounded_hybrid_control
+                                    else []
+                                ),
                             ]
                             if local_safety_supported
                             else []
@@ -5876,10 +6108,7 @@ def run_px4_gazebo_track(
                         abort_reason = "EXECUTOR_WALL_TIMEOUT"
                 if (
                     depth_safety_supported
-                    and (
-                        depth_worker_process is None
-                        or depth_worker_process.poll() is not None
-                    )
+                    and (depth_worker_process is None or depth_worker_process.poll() is not None)
                     and loop_now >= next_depth_worker_restart_at
                     and abort_reason is None
                 ):
@@ -5924,8 +6153,7 @@ def run_px4_gazebo_track(
                 if (
                     render_replica_deployment is not None
                     and (
-                        render_replica_process is None
-                        or render_replica_process.poll() is not None
+                        render_replica_process is None or render_replica_process.poll() is not None
                     )
                     and loop_now >= next_render_replica_restart_at
                     and abort_reason is None
@@ -6124,7 +6352,8 @@ def run_px4_gazebo_track(
         )
         recovery_witness_summary = (
             _cleanup_runtime_resource(cleanup_errors, recovery_witness.close)
-            if recovery_witness is not None else None
+            if recovery_witness is not None
+            else None
         )
         # Stop sampling before deliberate process shutdown; otherwise shutdown
         # waits overwrite the finite buffer containing the actual live stall.
@@ -6134,11 +6363,13 @@ def run_px4_gazebo_track(
             else None
         )
         for process in reversed(processes):
-            if (process is depth_worker_process
-                    and local_navigation_provider == "simulation-training"
-                    and native_terminal_lifecycle is not None
-                    and native_terminal_lifecycle.get("landing_confirmed") is True
-                    and native_terminal_lifecycle.get("safe_to_stop_watchdog") is True):
+            if (
+                process is depth_worker_process
+                and local_navigation_provider == "simulation-training"
+                and native_terminal_lifecycle is not None
+                and native_terminal_lifecycle.get("landing_confirmed") is True
+                and native_terminal_lifecycle.get("safe_to_stop_watchdog") is True
+            ):
                 # 只在真正确认落地后等待完整审计 FIFO，避免8秒子预算之外父进程10秒强杀。
                 _cleanup_runtime_resource(cleanup_errors, _terminate, process, grace_seconds=60.0)
             else:
@@ -6575,7 +6806,8 @@ def run_px4_gazebo_track(
             )
     if local_navigation_provider is not None:
         gates["model_navigation_shutdown_complete"] = bool(
-            isinstance(model_shutdown, dict) and model_shutdown.get("complete") is True
+            isinstance(model_shutdown, dict)
+            and model_shutdown.get("complete") is True
             and model_shutdown.get("pending_call") is False
         )
         if continuous_model_authority:
@@ -6648,7 +6880,8 @@ def run_px4_gazebo_track(
             )
             if local_policy_trial_path is not None:
                 gates["local_policy_candidate_trial_recorded"] = bool(
-                    local_policy_selection_recorded and local_policy_selection is not None
+                    local_policy_selection_recorded
+                    and local_policy_selection is not None
                     and local_policy_selection.get("simulation_only") is True
                     and local_policy_selection.get("selection_reason")
                     == "explicit-candidate-simulation-trial"
@@ -6697,7 +6930,8 @@ def run_px4_gazebo_track(
         "schema_version": "dronedream.generic-px4-gazebo-run.v1",
         "status": "verified" if all(gates.values()) else "failed",
         "candidate_simulation_trial": (
-            trial_permit.model_dump(mode="json") if trial_permit else None),
+            trial_permit.model_dump(mode="json") if trial_permit else None
+        ),
         "model_qualification_granted": False,
         "world": world_name,
         "vehicle": vehicle_name,
@@ -6862,7 +7096,7 @@ def run_px4_gazebo_track(
         "artifacts": {
             "world_sha256": _sha256(world_sdf),
             "render_world_sha256": _sha256(render_world),
-            "static_render_batching": render_batching,
+            "static_render_batching": static_render_batching,
             "semantic_sha256": _sha256(semantic_path),
             "vehicle_sha256": _sha256(vehicle_sdf),
             "route_sha256": _sha256(route_path),

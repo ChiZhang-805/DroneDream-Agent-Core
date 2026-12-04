@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from dronedream_agent_core.source_identity import source_repository_identity
-from scripts.write_runtime_provenance import RUNTIME_SOURCES, build_runtime_provenance
+from scripts.write_runtime import RUNTIME_SOURCES, build_runtime_provenance
 
 
 def _stage_runtime_sources(repository: Path, runtime_root: Path) -> None:
@@ -40,7 +40,7 @@ def test_runtime_provenance_rejects_a_staged_old_executor(tmp_path: Path) -> Non
     repository = Path(__file__).resolve().parents[1]
     runtime_root = tmp_path / "runtime"
     _stage_runtime_sources(repository, runtime_root)
-    (runtime_root / "px4_offboard_track_executor.py").write_text(
+    (runtime_root / "offboard.py").write_text(
         "# stale executor\n", encoding="utf-8"
     )
 

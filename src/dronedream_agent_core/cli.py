@@ -37,7 +37,7 @@ from .model_harness.boundary import (
 from .model_harness.memory import MemoryOwnerScope
 from .model_harness.model_port import StructuredModelPort
 from .navigation import shortest_route
-from .orchestrator import MissionOrchestrator, PreparationConfig
+from .orchestrator import MissionOrchestrator, PreparationConfig, _intent_map_catalog_view
 from .plugin_api import ToolEnvironment, build_discovered_tool_registry
 from .plugin_files import check_plain_plugin_path, read_plugin_file
 from .prompts import INTENT_CRITIC, INTENT_PARSER
@@ -211,7 +211,9 @@ def _model_probe(args: argparse.Namespace) -> int:
     _require_development_profile(args)
     _check_output(args.output)
     request = _read_contract(args.request, MissionRequest)
-    map_catalog = _read_contract(args.map_catalog, MapCatalog).model_dump(mode="json")
+    map_catalog = _intent_map_catalog_view(
+        _read_contract(args.map_catalog, MapCatalog), request_message=request.message
+    )
     port = StructuredModelPort(args.provider, max_attempts=args.max_attempts)
     try:
         result = port.call(
@@ -270,7 +272,9 @@ def _intent_critic(args: argparse.Namespace) -> int:
     intent_document = _read_json(args.intent)
     intent_value = intent_document.get("artifact", intent_document)
     intent = IntentArtifact.model_validate_json(encode_json(intent_value), strict=True)
-    map_catalog = _read_contract(args.map_catalog, MapCatalog).model_dump(mode="json")
+    map_catalog = _intent_map_catalog_view(
+        _read_contract(args.map_catalog, MapCatalog), request_message=request.message
+    )
     port = StructuredModelPort(args.provider, max_attempts=args.max_attempts)
     try:
         result = port.call(

@@ -21,9 +21,11 @@ from .checkpointing import CheckpointCoordinator, checkpoint_contract_for, check
 from .context import ContextStore
 from .contracts import (
     CompletionAssessment,
+    CompletionObservationSummary,
     GraphRoute,
     MapAsset,
     MissionLifecycleBinding,
+    MissionOutcome,
     ModelCallRecord,
     PreparedMission,
     Px4GazeboGates,
@@ -31,26 +33,35 @@ from .contracts import (
     Px4Track,
     RouteClearanceReport,
     RuntimeActionExecutionReceipt,
+    RuntimeAuthorizedCommand,
     RuntimeCheckpointContract,
     RuntimeCheckpointDecision,
     RuntimeCheckpointRequest,
+    RuntimeCommandAdoption,
     RuntimeControlSession,
     RuntimeInterruptionDecision,
     RuntimeReplacementTrack,
     SimulationWorkflowResult,
     VehicleAsset,
 )
+from .control_files import publish_runtime_json, read_runtime_object
 from .evidence import EvidenceChain
 from .extensions import ExtensionExecutionError
 from .gazebo_adapter import run_px4_gazebo_track
 from .hashing import sha256_json
 from .model_harness.boundary import ModelHarnessExecutionAuthority
-from .model_harness.model_port import ProviderName, StructuredCallResult, StructuredModelPort
+from .model_harness.model_port import (
+    ModelConfigurationError,
+    ProviderName,
+    ProviderSettings,
+    StructuredCallResult,
+    StructuredModelPort,
+)
 from .plugin_files import check_plain_plugin_path, hash_plugin_file, read_plugin_file
 from .prompts import COMPLETION_VERIFIER
-from .runtime_control_io import publish_runtime_json, read_runtime_object
 from .runtime_interrupt import (
     RuntimeInterruptionCoordinator,
+    _runtime_command_adoption_gates,
     close_runtime_control_session,
     create_runtime_control_session,
 )
@@ -263,12 +274,19 @@ def _completion_verifier_input(
     runtime_action_receipts: list[RuntimeActionExecutionReceipt],
     runtime_interruption_decisions: list[RuntimeInterruptionDecision],
     deterministic_success: bool,
+    observation_evidence_scope: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     artifact: dict[str, Any] = {
         "input_contract": {
             "schema_version": "dronedream.completion-verifier-input.v1",
             "maximum_canonical_json_bytes": COMPLETION_VERIFIER_INPUT_MAX_BYTES,
             "unbounded_artifact_lists_represented_by_count_and_sha256": True,
+        },
+        "observation_evidence_scope": observation_evidence_scope
+        or {
+            "image_pixels_supplied_to_this_review": False,
+            "capture_receipts_prove_target_identity": False,
+            "geometric_arrival_proves_visual_recognition": False,
         },
         "mission_contract": {
             "schema_version": prepared.contract.schema_version,
@@ -438,10 +456,43 @@ def _adopted_runtime_replacements(
     ):
         raise PreparedMissionBindingError("RUNTIME_REPLACEMENT_SESSION_MISMATCH")
     for adoption_path in paths:
+        adoption = read_runtime_object(adoption_path)
         replacement_path = control_dir / "replacements" / adoption_path.name
+        if adoption.get("artifact_kind") == "runtime-command":
+            if replacement_path.is_file():
+                raise PreparedMissionBindingError("RUNTIME_ADOPTION_ARTIFACT_AMBIGUOUS")
+            command_adoption = _read_contract(adoption_path, RuntimeCommandAdoption)
+            command = _read_contract(
+                control_dir / "commands" / adoption_path.name, RuntimeAuthorizedCommand
+            )
+            result = read_runtime_object(control_dir / "command-results" / adoption_path.name)
+            command_gates = _runtime_command_adoption_gates(
+                adoption=command_adoption, command=command, session=session
+            )
+            command_gates.update(
+                {
+                    "filename": adoption_path.name == f"{command.message_id}.json",
+                    "result_hash": command_adoption.result_sha256 == sha256_json(result),
+                    "result_identity": (
+                        result.get("message_id") == command.message_id
+                        and result.get("execution_id") == session.execution_id
+                        and result.get("action") == command.action
+                        and result.get("command_sha256") == sha256_json(command)
+                    ),
+                    "result_readback": (
+                        result.get("observed_result") == command_adoption.observed_result
+                        and command_adoption.observed_result.get("confirmed") is True
+                    ),
+                }
+            )
+            if not all(command_gates.values()):
+                failed = ",".join(name for name, accepted in command_gates.items() if not accepted)
+                raise PreparedMissionBindingError(f"RUNTIME_COMMAND_ADOPTION_INVALID:{failed}")
+            # Device commands share the adoption directory but do not replace the
+            # route or complete any prepared mission action.
+            continue
         if not replacement_path.is_file():
             raise PreparedMissionBindingError("RUNTIME_REPLACEMENT_ARTIFACT_MISSING")
-        adoption = read_runtime_object(adoption_path)
         replacement = _read_contract(replacement_path, RuntimeReplacementTrack)
         gates = replacement_adoption_gates(
             adoption=adoption, replacement=replacement, execution_id=session.execution_id
@@ -466,6 +517,8 @@ def _adopted_runtime_replacements(
 def _load_runtime_action_receipts(
     prepared: PreparedMission, run_dir: Path
 ) -> tuple[list[RuntimeActionExecutionReceipt], set[str]]:
+    from .recording import rgb_capture_success_evidence
+
     replacements = _adopted_runtime_replacements(run_dir, prepared)
     active_track_sha256 = sha256_json(prepared.px4_track)
     for replacement in replacements:
@@ -514,6 +567,21 @@ def _load_runtime_action_receipts(
         raise PreparedMissionBindingError("RUNTIME_ACTION_RECEIPT_SET_MISMATCH")
     for step_id, receipt in observed.items():
         step, contract_hashes = definitions[step_id]
+        requires_observation = step.driver == "mavsdk-camera" and "observation" in step.parameters
+        expected_observation = None
+        if receipt.status == "accepted" and requires_observation:
+            from .observation import ObservationRequirement
+
+            try:
+                # Normalize optional context on older prepared contracts without rewriting
+                # their already frozen step bytes or inventing missing map labels.
+                expected_observation = ObservationRequirement.model_validate(
+                    step.parameters["observation"]
+                ).model_dump(mode="json")
+            except ValueError as error:
+                raise PreparedMissionBindingError(
+                    f"RUNTIME_ACTION_OBSERVATION_REQUIREMENT_INVALID:{step_id}"
+                ) from error
         binding_gates = {
             "time_order": (
                 receipt.started_at.utcoffset() is not None
@@ -528,10 +596,35 @@ def _load_runtime_action_receipts(
                 and receipt.runtime_executor == step.runtime_executor
             ),
             "attempt_budget": receipt.attempts <= step.max_attempts,
+            "observation_lifecycle_present": (
+                receipt.status != "accepted"
+                or not requires_observation
+                or isinstance(receipt.output.get("observation_review"), dict)
+                and receipt.output["observation_review"].get("step_id") == step.step_id
+                and receipt.output["observation_review"].get("requirement") == expected_observation
+                and receipt.output["observation_review"].get("status")
+                in {
+                    "verified",
+                    "unconfirmed",
+                }
+            ),
             "success_evidence": (
                 receipt.status != "accepted"
                 or {item.casefold() for item in step.required_success_evidence}
                 <= {item.casefold() for item in receipt.observed_success_evidence}
+            ),
+            "camera_capture_evidence": (
+                receipt.status != "accepted"
+                or step.driver != "mavsdk-camera"
+                or {item.casefold() for item in step.required_success_evidence}
+                <= set(
+                    rgb_capture_success_evidence(
+                        receipt.output,
+                        step_sha256=sha256_json(step),
+                        started_at_unix_ms=int(receipt.started_at.timestamp() * 1000),
+                        completed_at_unix_ms=int(receipt.completed_at.timestamp() * 1000),
+                    )
+                )
             ),
         }
         if not all(binding_gates.values()):
@@ -800,13 +893,34 @@ def _stop_execution_workers(workers: list[Any], timeout_seconds: float) -> None:
             raise BaseExceptionGroup("Execution worker cleanup failed", errors)
 
 
+def _validate_completion_observations(assessment: CompletionAssessment, artifact: dict) -> None:
+    """Reject invented image citations and success without review of supplied captures."""
+    scope = artifact.get("observation_evidence_scope", {})
+    expected = {
+        (frame["step_id"], frame["record_sha256"], frame["image_sha256"])
+        for frame in scope.get("frames", [])
+    }
+    observed = [
+        (item.step_id, item.record_sha256, item.image_sha256) for item in assessment.observations
+    ]
+    if len(set(observed)) != len(observed) or not set(observed) <= expected:
+        raise PreparedMissionBindingError("COMPLETION_OBSERVATION_REFERENCE_INVALID")
+    if assessment.accepted and (
+        scope.get("unreviewed_action_count", 0) > 0
+        or "INFLIGHT_OBSERVATION_UNCONFIRMED" in scope.get("issue_codes", [])
+        or set(observed) != expected
+        or any(item.status != "sufficient" for item in assessment.observations)
+    ):
+        raise PreparedMissionBindingError("COMPLETION_OBSERVATION_GOAL_UNCONFIRMED")
+
+
 # 功能：
-#   调用完成核验模型，先保存实际调用痕迹，再严格验收输出；无论成功失败都关闭自有端口。
+#   保存实际模型调用后核对结构、摘要与画面引用，所有退出路径均关闭自有端口。
 # 输入：
-#   provider、timeout_seconds：模型配置；instructions、artifact：本次核验输入。
-#   context_id、conversation_id：调用与会话标识；chain、context_store：证据存储。
+#   provider、timeout_seconds：配置；artifact、multimodal：已冻结的文字与图片输入。
+#   context_id、conversation_id、chain、context_store：调用身份与同一证据链。
 # 输出：
-#   completion：独立的结构化核验结果及供应商回执。
+#   completion：通过绑定核对的模型审阅，仍受物理执行门否决。
 def _invoke_completion_verifier(
     *,
     provider,
@@ -817,6 +931,7 @@ def _invoke_completion_verifier(
     conversation_id,
     chain,
     context_store,
+    multimodal=None,
 ):
     port = StructuredModelPort(provider, max_attempts=3, timeout_seconds=timeout_seconds)
     try:
@@ -827,6 +942,7 @@ def _invoke_completion_verifier(
                 instructions=instructions,
                 input_artifact=copy.deepcopy(artifact),
                 context_id=context_id,
+                **({"multimodal": multimodal} if multimodal else {}),
             )
         )
         receipt = {
@@ -854,13 +970,18 @@ def _invoke_completion_verifier(
             or record.output_schema != CompletionAssessment.__name__
         ):
             raise PreparedMissionBindingError("COMPLETION_MODEL_CALL_BINDING_MISMATCH")
+        _validate_completion_observations(output, artifact)
         return completion
     except Exception as primary:
         # 没有供应商用量回执时不编造 token；仍记录调用/验收失败及原输入身份。
         try:
-            chain.append("model.completion_verifier.failed", {
-                "error_type": type(primary).__name__, "input_sha256": sha256_json(artifact),
-            })
+            chain.append(
+                "model.completion_verifier.failed",
+                {
+                    "error_type": type(primary).__name__,
+                    "input_sha256": sha256_json(artifact),
+                },
+            )
         except Exception as error:
             primary.add_note("Completion failure recording also failed: " + type(error).__name__)
         raise
@@ -877,10 +998,14 @@ def _invoke_completion_verifier(
 def _deterministic_completion_fallback(
     *, artifact: dict[str, Any], deterministic_success: bool, error: Exception
 ) -> StructuredCallResult[CompletionAssessment]:
-    """Summarize immutable runtime gates when the advisory model is unavailable."""
+    """Preserve execution facts without inventing a successful goal review."""
     assessment = CompletionAssessment(
-        accepted=deterministic_success,
-        issue_codes=([] if deterministic_success else ["DETERMINISTIC_RUNTIME_GATES_FAILED"]),
+        accepted=False,
+        issue_codes=(
+            ["COMPLETION_REVIEW_UNAVAILABLE"]
+            if deterministic_success
+            else ["DETERMINISTIC_RUNTIME_GATES_FAILED"]
+        ),
     )
     record = ModelCallRecord(
         call_id=f"model-{uuid4().hex[:24]}",
@@ -899,15 +1024,14 @@ def _deterministic_completion_fallback(
 
 
 # 功能：
-#   固定运行门控对最终状态拥有裁决权；完成模型提供语义复核，但不能一票否决物理成功，
-#   也不能把失败飞行投票改成成功。矛盾输出保留在证据链后改用可审计的确定性结论。
+#   保留模型对任务目标的未完成判断；固定失败门控始终拒绝成功，模型不改写物理事实。
 # 输入：
 #   completion：供应商完成模型的结构化结论及绑定记录。
 #   artifact：发送给完成模型的冻结输入，用于生成回退记录摘要。
 #   deterministic_success：PX4、Gazebo、动作回执和插件固定门控的联合结果。
 #   chain：追加原模型矛盾结论的证据链。
 # 输出：
-#   effective：与固定门控一致且摘要自洽的最终完成结论。
+#   effective：保留任务异议、不能越过固定失败门控的完成结论。
 def _enforce_deterministic_completion_authority(
     *,
     completion: StructuredCallResult[CompletionAssessment],
@@ -917,7 +1041,7 @@ def _enforce_deterministic_completion_authority(
 ) -> StructuredCallResult[CompletionAssessment]:
     """Prevent an advisory completion model from overriding immutable runtime gates."""
 
-    if completion.artifact.accepted is deterministic_success:
+    if not completion.artifact.accepted or deterministic_success:
         return completion
     chain.append(
         "runtime.completion_verifier.deterministic-override",
@@ -1113,6 +1237,25 @@ def _complete(
         and _active_runtime_gates_passed(runtime)
         and all(binding_gates.values())
     )
+    from .recording import completion_observation_evidence
+
+    # Capability comes from the selected provider; never switch account/model to obtain vision.
+    try:
+        supports_images = ProviderSettings.from_env(completion_provider).supports_image_input
+    except ModelConfigurationError:
+        supports_images = False
+    dataset = runtime.measurements.multimodal_dataset
+    observation_scope, completion_media = completion_observation_evidence(
+        runtime_action_receipts,
+        dataset_root=(
+            Path(runtime.artifacts.multimodal_dataset_root)
+            if runtime.artifacts.multimodal_dataset_root
+            else None
+        ),
+        semantic_sha256=runtime.artifacts.semantic_sha256,
+        flight_id=dataset.flight_id if dataset is not None else None,
+        supports_image_input=supports_images,
+    )
     completion_input = _completion_verifier_input(
         prepared=prepared,
         route=route,
@@ -1126,7 +1269,9 @@ def _complete(
         runtime_action_receipts=runtime_action_receipts,
         runtime_interruption_decisions=runtime_interruption_decisions,
         deterministic_success=deterministic_success,
+        observation_evidence_scope=observation_scope,
     )
+    chain.append("workflow.completion-observation-input", observation_scope)
     try:
         completion = _invoke_completion_verifier(
             provider=completion_provider,
@@ -1137,11 +1282,11 @@ def _complete(
             instructions=completion_instructions,
             artifact=completion_input,
             context_id=f"{prepared.contract.conversation_id}::completion_verifier",
+            multimodal=completion_media,
         )
     except Exception as error:
-        # Completion prose is advisory. Immutable PX4/Gazebo evidence remains
-        # authoritative, so an unavailable or malformed model response cannot
-        # veto a physically completed mission.
+        # Review failure does not erase flight evidence or restart motion.
+        # It also cannot stand in for confirmation of the user's goal.
         completion = _deterministic_completion_fallback(
             artifact=completion_input,
             deterministic_success=deterministic_success,
@@ -1154,6 +1299,19 @@ def _complete(
                 "record": completion.record.model_dump(mode="json"),
             },
         )
+    outcome = MissionOutcome(
+        execution_requirements_met=deterministic_success,
+        goal_status="verified"
+        if deterministic_success and completion.artifact.accepted
+        else "unconfirmed",
+        model_review=(
+            "unavailable"
+            if completion.record.provider == "runtime-policy"
+            else "accepted"
+            if completion.artifact.accepted
+            else "rejected"
+        ),
+    )
     completion = _enforce_deterministic_completion_authority(
         completion=completion,
         artifact=completion_input,
@@ -1184,6 +1342,7 @@ def _complete(
         payload=completion_payload,
     )
     chain.append("model.completion_verifier", completion_payload)
+    chain.append("workflow.mission-outcome", outcome.model_dump(mode="json"))
     try:
         exporter_outputs, exporter_receipts = extensions.invoke_multiple(
             "evidence.exporters",
@@ -1217,6 +1376,17 @@ def _complete(
         runtime_evidence=runtime,
         completion_assessment=completion.artifact,
         completion_model_call=completion.record,
+        mission_outcome=outcome,
+        observation_input_summary=(
+            CompletionObservationSummary(
+                capture_action_count=observation_scope["capture_action_count"],
+                supplied_capture_count=len(observation_scope["frames"]),
+                image_count=observation_scope["image_count"],
+                issue_codes=observation_scope["issue_codes"],
+            )
+            if observation_scope["capture_action_count"]
+            else None
+        ),
         checkpoint_decisions=checkpoint_decisions,
         runtime_action_receipts=runtime_action_receipts,
         runtime_interruption_decisions=runtime_interruption_decisions,
@@ -1322,15 +1492,22 @@ def execute_prepared_mission(
         )
     ):
         raise ValueError("execution mode flags must be boolean")
-    if bounded_hybrid_control and (not local_navigation_control_authority_required
-            or local_navigation_provider != "local-policy"):
+    if bounded_hybrid_control and (
+        not local_navigation_control_authority_required
+        or local_navigation_provider != "local-policy"
+    ):
         raise ValueError("HYBRID_REQUIRES_LOCAL_MODEL_CONTROL")
-    from .route_control_mode import validate_route_control_mode
-    validate_route_control_mode(enabled=independent_route_control,
+    from .route_control import validate_route_control_mode
+
+    validate_route_control_mode(
+        enabled=independent_route_control,
         model_required=local_navigation_control_authority_required,
-        provider=local_navigation_provider, hybrid=bounded_hybrid_control,
-        training=development_payload_collection, fusion=simulation_map_fusion,
-        heading=heading_policy)
+        provider=local_navigation_provider,
+        hybrid=bounded_hybrid_control,
+        training=development_payload_collection,
+        fusion=simulation_map_fusion,
+        heading=heading_policy,
+    )
     check_plain_plugin_path(run_dir)
     if run_dir.exists() and next(run_dir.iterdir(), None) is not None:
         raise FileExistsError("execution directory must be empty")
@@ -1379,7 +1556,8 @@ def execute_prepared_mission(
         raise PreparedMissionBindingError("LOCAL_NAVIGATION_VEHICLE_METADATA_REQUIRED")
     if local_navigation_provider == "local-policy":
         if not local_policy_package_paths or not (
-            local_policy_qualification_paths or local_policy_simulation_admission_paths
+            local_policy_qualification_paths
+            or local_policy_simulation_admission_paths
             or local_policy_trial_path
         ):
             raise PreparedMissionBindingError("LOCAL_POLICY_ARTIFACTS_REQUIRED")
@@ -1394,8 +1572,11 @@ def execute_prepared_mission(
         from .simulation_trial import validate_trial_configuration
 
         validate_trial_configuration(
-            local_policy_trial_path, local_policy_package_paths, semantic_path,
-            runtime_vehicle, qualifications=local_policy_qualification_paths,
+            local_policy_trial_path,
+            local_policy_package_paths,
+            semantic_path,
+            runtime_vehicle,
+            qualifications=local_policy_qualification_paths,
             admissions=local_policy_simulation_admission_paths,
             fallback=local_navigation_fallback_provider,
             incompatible=development_payload_collection,
@@ -1403,14 +1584,19 @@ def execute_prepared_mission(
     fusion_arguments = {}
     if simulation_map_fusion:
         if not independent_route_control and (
-                local_policy_trial_path is None or not local_navigation_visual_enabled
-                or not local_navigation_control_authority_required):
+            local_policy_trial_path is None
+            or not local_navigation_visual_enabled
+            or not local_navigation_control_authority_required
+        ):
             raise ValueError("MAP_FUSION_REQUIRES_VISUAL_SIMULATION_TRIAL")
-        from .simulation_fusion_runtime import prepare_simulation_fusion
+        from .fusion_runtime import prepare_simulation_fusion
 
         executor_path, fusion_arguments = prepare_simulation_fusion(
-            run_dir=run_dir, world_sdf=world_sdf, semantic_path=semantic_path,
-            executor_path=executor_path, px4_root=px4_root,
+            run_dir=run_dir,
+            world_sdf=world_sdf,
+            semantic_path=semantic_path,
+            executor_path=executor_path,
+            px4_root=px4_root,
         )
     if development_payload_collection:
         if local_navigation_provider != "local-policy":
@@ -1533,6 +1719,8 @@ def execute_prepared_mission(
                 extra_args = [
                     "--base-executor",
                     str(executor_path),
+                    "--observation-provider",
+                    completion_provider,
                 ]
                 try:
                     raw_runtime = run_px4_gazebo_track(

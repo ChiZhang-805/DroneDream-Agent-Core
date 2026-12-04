@@ -1,9 +1,48 @@
 """Project bounded, allowlisted executor failures into desktop status messages."""
 
 from pathlib import Path
+from time import time
 
+from dronedream_agent_core.contracts import MissionOutcome
 from dronedream_agent_core.plugin_files import check_plain_plugin_path, read_plugin_file
 from dronedream_plugin_sdk.protocol import decode_json
+
+
+def mission_outcome_detail(outcome: MissionOutcome | None, *, english: bool) -> str | None:
+    """Explain unresolved goal evidence without misreporting a verified flight as a crash."""
+    if (outcome is None or not outcome.execution_requirements_met
+            or outcome.goal_status == "verified"):
+        return None
+    if english:
+        return ("Flight execution passed verification, but the task goal remains unconfirmed. "
+                + ("Completion review is unavailable." if outcome.model_review == "unavailable"
+                   else "The completion review found insufficient evidence for the goal."))
+    return ("飞行执行已通过核验，但任务目标尚未确认。"
+            + ("完成评审未能取得有效结果。" if outcome.model_review == "unavailable"
+               else "完成评审认为目标证据仍不充分。"))
+
+
+def qualification_timeout_reason(run_dir: Path) -> str:
+    """Describe the last onboard decision at expiry without changing the deadline."""
+    generic = "ASSET_QUALIFICATION_RUNTIME_TIMEOUT"
+    try:
+        command = decode_json(
+            read_plugin_file(run_dir / "depth-local-safety-command.json", limit=65536),
+            limit=65536,
+        )
+    except (OSError, ValueError):
+        return generic
+    if not isinstance(command, dict) or command.get("source") != "onboard":
+        return generic
+    timestamp = command.get("generated_at_unix_ms")
+    decision = command.get("decision")
+    if type(timestamp) is not int or not 0 <= time() * 1000 - timestamp <= 5000:
+        return generic
+    if isinstance(decision, dict) and decision.get("action") == "hold":
+        issues = decision.get("issue_codes")
+        if isinstance(issues, list) and "SWEPT_SPACE_UNOBSERVED_OR_BLOCKED" in issues:
+            return "ASSET_QUALIFICATION_TIMEOUT_CLEARANCE_HOLD"
+    return generic
 
 
 def qualification_worker_failure(run_dir: Path) -> str | None:

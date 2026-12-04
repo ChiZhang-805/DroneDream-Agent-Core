@@ -4,10 +4,10 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from test_local_policy_runtime_staging import SENSOR_SHA256, VEHICLE_SHA256, _package
+from test_policy_staging import SENSOR_SHA256, VEHICLE_SHA256, _package
 
 from dronedream_agent_app.runtime_manager import RuntimeBridgeError, RuntimeManager
-from dronedream_agent_core.local_policy_packages import select_local_policy_for_simulation
+from dronedream_agent_core.policy_packages import select_local_policy_for_simulation
 from dronedream_agent_core.simulation_trial import (
     SimulationTrialPermit,
     read_simulation_trial,
@@ -164,9 +164,9 @@ def test_runtime_trial_catalog(tmp_path):
 # 输出：
 #   无：通过边界断言或抛出测试失败。
 def test_trial_environment_keeps_engine_and_asset_identity(tmp_path):
-    from test_asset_resolver_boundaries import _qualified_map
+    from test_asset_resolver import _qualified_map
 
-    from dronedream_agent_app.asset_runtime_resolver import trial_asset_environment_matches
+    from dronedream_agent_app.asset_resolver import trial_asset_environment_matches
 
     record = _qualified_map(tmp_path)
     previous = {"gazebo_sim": "8.0", "ros_distribution": "jazzy", "px4_commit": "a" * 40,

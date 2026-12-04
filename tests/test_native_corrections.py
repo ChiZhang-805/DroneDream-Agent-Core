@@ -4,15 +4,15 @@ import json
 from dataclasses import replace
 
 import pytest
-from test_control_execution_evidence import evidence
+from test_control_evidence import evidence
 from test_counterfactual_teacher import teacher
-from test_training_observation_boundary import current_request
-from test_training_runtime_evidence import pose
+from test_training_evidence import pose
+from test_training_observation import current_request
 
 from dronedream_agent_core.contracts import RuntimeLocalSafetyCommand
-from dronedream_agent_core.control_execution_evidence import control_application_record
+from dronedream_agent_core.control_evidence import control_application_record
 from dronedream_agent_core.hashing import sha256_json
-from dronedream_agent_core.local_policy_training import LocalPolicyObservation
+from dronedream_agent_core.policy_training import LocalPolicyObservation
 from dronedream_agent_core.training.executed_control import executed_training_action
 from dronedream_agent_core.training.flight_environment import (
     FlightObservation,
@@ -79,8 +79,10 @@ def fixture(tmp_path):
     goal = request["snapshot"]["goal_position_m"]
     reward, receipt = verifier.evaluate(
         # 合成两帧具有连续发布序号；独立设置窗口时刻，不用跳号来借用 pose 夹具的时钟。
-        observations=[pose(1, 0).model_copy(update={"observed_at_unix_ms": 1000}),
-                      pose(2, 0.04).model_copy(update={"observed_at_unix_ms": 1200})],
+        observations=[
+            pose(1, 0).model_copy(update={"observed_at_unix_ms": 1000}),
+            pose(2, 0.04).model_copy(update={"observed_at_unix_ms": 1200}),
+        ],
         start_ms=1000,
         end_ms=1200,
         stage_id="office",
@@ -195,7 +197,7 @@ def test_wrong_snapshot_policy_action_or_witness_is_not_a_training_label(tmp_pat
     elif mutation == "applied":
         row["step"]["proposed_action_sha256"] = "d" * 64
     elif mutation == "executed":
-        row["step"]["applied_action"]["axes"][0] += .1
+        row["step"]["applied_action"]["axes"][0] += 0.1
     else:
         row["outcome_receipt"]["observations"][0]["current_position_m"]["x"] += 1.0
     path.write_text(json.dumps(row))

@@ -1,9 +1,10 @@
 import math
 
 import pytest
-from test_native_flight_state import _identity
+from test_flight_state import _identity
 
 from dronedream_agent_core.contracts import Vector3
+from dronedream_agent_core.feature_encoders import world_enu_to_body
 from dronedream_agent_core.hashing import sha256_json
 from dronedream_agent_core.native_pose import (
     finite_number,
@@ -13,7 +14,6 @@ from dronedream_agent_core.native_pose import (
     source_timestamp,
 )
 from dronedream_agent_core.quaternion_geometry import rotate_vector
-from dronedream_agent_core.realtime_feature_encoders import world_enu_to_body
 
 
 # 功能：
@@ -110,8 +110,10 @@ def test_arbitrary_yaw_frame_is_not_treated_as_north_aligned():
 #   angles：候选横滚、俯仰及偏航角。
 # 输出：
 #   None：不返回业务数据。
-@pytest.mark.parametrize("angles", [(0, 91, 0), (181, 0, 0), (0, 0, math.nan),
-                                    (True, 0, 0), (0, None, 0), (0, 0, 10**400)])
+@pytest.mark.parametrize(
+    "angles",
+    [(0, 91, 0), (181, 0, 0), (0, 0, math.nan), (True, 0, 0), (0, None, 0), (0, 0, 10**400)],
+)
 def test_bad_attitude_rejected(angles):
     with pytest.raises(ValueError):
         native_attitude_enu_flu(*angles)
@@ -135,8 +137,9 @@ def test_oversized_sensor_number_is_invalid_not_an_overflow():
 #   age：候选年龄上限。
 # 输出：
 #   None：不返回业务数据。
-@pytest.mark.parametrize("now,age", [(1020, True), (1020, None), (None, 250),
-                                    (float("nan"), 250), (1020., 250)])
+@pytest.mark.parametrize(
+    "now,age", [(1020, True), (1020, None), (None, 250), (float("nan"), 250), (1020.0, 250)]
+)
 def test_pose_consumer_clock_contract_is_strict(now, age):
     with pytest.raises(ValueError, match="NATIVE_POSE_.*INVALID"):
         native_map_pose(_identity(), now_unix_ms=now, maximum_age_ms=age)

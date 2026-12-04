@@ -3,16 +3,18 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import shlex
 import subprocess
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from dronedream_agent_app.asset_import_service import AssetImportService
-from dronedream_agent_app.asset_runtime_resolver import (
+from dronedream_agent_app.asset_import import AssetImportService
+from dronedream_agent_app.asset_resolver import (
     resolve_versioned_map,
     resolve_versioned_vehicle,
 )
@@ -22,7 +24,6 @@ from dronedream_agent_app.runtime_manager import RuntimeBridgeError, RuntimeMana
 from dronedream_agent_app.storage import AppStore
 from dronedream_agent_core.contracts import MapAsset
 from dronedream_agent_core.hashing import sha256_json
-from dronedream_agent_core.local_policy_packages import load_local_policy_package
 from dronedream_agent_core.model_harness.boundary import (
     HarnessInputEnvelope,
     HarnessOutputEnvelope,
@@ -33,8 +34,10 @@ from dronedream_agent_core.model_harness.boundary import (
     selections_from_plugin_snapshot,
 )
 from dronedream_agent_core.model_harness.memory import MemoryOwnerScope
-from dronedream_agent_core.simulation_payload_runtime import CONTRACT as PAYLOAD_CONTRACT
-from dronedream_agent_core.simulation_sensor_runtime import MAGNETIC_SENSOR_CONTRACT_SHA256
+from dronedream_agent_core.model_harness.model_port import ProviderSettings
+from dronedream_agent_core.payload_runtime import CONTRACT as PAYLOAD_CONTRACT
+from dronedream_agent_core.policy_packages import load_local_policy_package
+from dronedream_agent_core.sensor_runtime import MAGNETIC_SENSOR_CONTRACT_SHA256
 
 pytestmark = pytest.mark.usefixtures("isolated_wsl_host_paths")
 
@@ -68,9 +71,9 @@ def _runtime_resources(root: Path) -> Path:
     (runtime / "ros_ws" / "src").mkdir(parents=True)
     files = {
         "requirements-linux.txt": b"pydantic==2.13.4\n",
-        "px4_offboard_track_executor.py": b"# executor\n",
-        "px4_checkpoint_executor.py": b"# checkpoint\n",
-        "runtime_depth_safety_worker.py": b"# depth safety worker\n",
+        "offboard.py": b"# executor\n",
+        "checkpoints.py": b"# checkpoint\n",
+        "perception.py": b"# depth safety worker\n",
         "wheels/dependency.whl": b"wheel",
         "native-sensors/libdronedream-magnetometer.so": b"unit-test-native-library",
         "native-sensors/magnetic-field-probe": b"unit-test-native-probe",
@@ -509,9 +512,7 @@ def test_qualification_versions_fail_closed_when_runtime_is_not_provisioned(tmp_
 def test_runtime_resource_hash_tampering_is_rejected(tmp_path):
     resources = _runtime_resources(tmp_path / "res")
     manager = _manager(tmp_path / "store", resources)
-    (resources / "runtime" / "px4_checkpoint_executor.py").write_text(
-        "# changed\n", encoding="utf-8"
-    )
+    (resources / "runtime" / "checkpoints.py").write_text("# changed\n", encoding="utf-8")
 
     assert manager._resources_ready() is False
 
@@ -693,8 +694,16 @@ def test_runtime_provision_repairs_missing_ros_base(tmp_path, monkeypatch):
     manager = _manager(tmp_path / "store", _runtime_resources(tmp_path / "res"))
     statuses = iter(
         (
-            {"runtime_available": False, "provisioned": False, "issue": "DRONEDREAM_RUNTIME_UNAVAILABLE"},
-            {"runtime_available": True, "provisioned": False, "issue": "RUNTIME_PROVISION_REQUIRED"},
+            {
+                "runtime_available": False,
+                "provisioned": False,
+                "issue": "DRONEDREAM_RUNTIME_UNAVAILABLE",
+            },
+            {
+                "runtime_available": True,
+                "provisioned": False,
+                "issue": "RUNTIME_PROVISION_REQUIRED",
+            },
             {"runtime_available": True, "provisioned": True, "issue": None},
         )
     )
@@ -737,21 +746,45 @@ def test_runtime_provision_repairs_missing_ros_base(tmp_path, monkeypatch):
 #   tmp_path：隔离测试目录。
 # 输出：
 #   None：不返回业务数据。
-def test_runtime_secret_session_uses_wsl_safe_lf_newlines(tmp_path):
+@pytest.mark.parametrize(
+    "provider,model,supports_images",
+    [
+        ("deepseek", "deepseek-v4-flash", False),
+        ("openai", "gpt-5.4", False),
+        ("openai", "unlisted-vision-model", True),
+        ("custom-vision", "custom-model", True),
+    ],
+)
+def test_runtime_secret_session_uses_wsl_safe_lf_newlines(
+    tmp_path,
+    monkeypatch,
+    provider,
+    model,
+    supports_images,
+):
     path = tmp_path / "session.env"
 
     RuntimeManager._write_secret_session(
         path,
-        provider="deepseek",
-        model_id="deepseek-v4-flash",
+        provider=provider,
+        model_id=model,
         grant="private-value",
-        gateway="https://api.deepseek.com",
+        gateway="https://example.invalid/v1",
+        supports_image_input=supports_images,
     )
 
     payload = path.read_bytes()
     assert b"\r" not in payload
     assert payload.endswith(b"\n")
     assert b"private-value" in payload
+    for line in payload.decode("utf-8").splitlines():
+        export, assignment = shlex.split(line)
+        assert export == "export"
+        key, value = assignment.split("=", 1)
+        monkeypatch.setenv(key, value)
+    settings = ProviderSettings.from_env(provider)
+    assert settings.supports_image_input is supports_images
+    assert settings.model == model
 
 
 # 功能：
@@ -992,8 +1025,23 @@ def _execution_fixture(tmp_path, monkeypatch):
 #   monkeypatch：替换真实进程创建的测试工具。
 # 输出：
 #   None：不返回业务数据。
-def test_execute_keeps_supervisor_files_outside_empty_simulation_run(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["independent", "local-policy", "cloud"])
+@pytest.mark.parametrize("supports_image_input", [False, True])
+def test_execute_keeps_supervisor_files_outside_empty_simulation_run(
+    tmp_path,
+    monkeypatch,
+    mode,
+    supports_image_input,
+):
     manager, arguments = _execution_fixture(tmp_path, monkeypatch)
+    independent = mode == "independent"
+    arguments["connection"] = replace(
+        arguments["connection"],
+        supports_image_input=supports_image_input,
+    )
+    monkeypatch.setattr(manager, "_independent_route_control_enabled", lambda: independent)
+    if mode == "cloud":
+        monkeypatch.setattr(manager, "_local_policy_runtime_resources", lambda: ((), (), ()))
     # 夹具必须保留两种摘要的真实差异，否则再次误用原始文件摘要也可能通过测试。
     selected = manager.store.get_thread(arguments["thread_id"])
     graph_path = resolve_versioned_map(
@@ -1038,8 +1086,27 @@ def test_execute_keeps_supervisor_files_outside_empty_simulation_run(tmp_path, m
             return return_code
 
     process = FakeProcess()
-    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kwargs: process)
+    captured_sessions = []
+
+    def launch(*_args, **_kwargs):
+        """在模拟启动时读取真实桥接文件，避免监视线程清理后才检查。"""
+        paths = list(manager.store.root.rglob(".model-session-*.env"))
+        assert len(paths) == 1
+        captured_sessions.append(paths[0].read_text(encoding="utf-8"))
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
     launched = manager.execute(**arguments)
+
+    # 模拟 shell 仅加载本次文件；不执行命令、不访问模型或真实 WSL。
+    for line in captured_sessions[0].splitlines():
+        export, assignment = shlex.split(line)
+        assert export == "export"
+        key, value = assignment.split("=", 1)
+        monkeypatch.setenv(key, value)
+    settings = ProviderSettings.from_env(arguments["connection"].provider)
+    assert settings.supports_image_input is supports_image_input
+    assert settings.model == arguments["connection"].model_id
 
     execution_root = Path(str(launched["execution_root"]))
     simulation_root = Path(str(launched["run_dir"]))
@@ -1050,17 +1117,35 @@ def test_execute_keeps_supervisor_files_outside_empty_simulation_run(tmp_path, m
     assert (execution_root / "desktop-runtime.stderr.log").is_file()
     launch_script = process.stdin.getvalue()
     assert "--profile runtime-manager execute-prepared-mission" in launch_script
-    assert "--local-navigation-provider local-policy" in launch_script
-    assert "--local-navigation-fallback-provider openai" in launch_script
-    assert "--local-navigation-model-timeout-seconds 0.25" in launch_script
-    assert "--local-navigation-fallback-model-timeout-seconds 10" in launch_script
-    assert "--local-navigation-period-seconds 1" in launch_script
-    assert "--local-policy-package" in launch_script
-    assert "--local-policy-simulation-admission" in launch_script
-    assert "--local-navigation-context-id" in launch_script
-    assert "--require-local-navigation-control-authority" in launch_script
-    assert "--local-navigation-visual-enabled" in launch_script
-    assert "--heading-policy route-tangent-relative" in launch_script
+    if independent:
+        assert "--independent-route-control" in launch_script
+        assert "--simulation-map-fusion" in launch_script
+        assert "--local-navigation-" not in launch_script
+        assert "--require-local-navigation-control-authority" not in launch_script
+        assert "--local-policy-" not in launch_script
+    elif mode == "local-policy":
+        assert "--independent-route-control" not in launch_script
+        assert "--local-navigation-provider local-policy" in launch_script
+        assert "--local-navigation-fallback-provider openai" in launch_script
+        assert "--local-navigation-model-timeout-seconds 0.25" in launch_script
+        assert "--local-navigation-fallback-model-timeout-seconds 10" in launch_script
+        assert "--local-navigation-period-seconds 1" in launch_script
+        assert "--local-policy-package" in launch_script
+        assert "--local-policy-simulation-admission" in launch_script
+        assert "--local-navigation-context-id" in launch_script
+        assert "--require-local-navigation-control-authority" in launch_script
+        assert "--local-navigation-visual-enabled" in launch_script
+    else:
+        assert "--local-navigation-provider openai" in launch_script
+        assert "--local-policy-package" not in launch_script
+        assert "--local-navigation-fallback-provider" not in launch_script
+        assert ("--local-navigation-visual-enabled" in launch_script) is supports_image_input
+    expected_heading = (
+        "measured-hold"
+        if mode == "cloud" and not supports_image_input
+        else "route-tangent-relative"
+    )
+    assert f"--heading-policy {expected_heading}" in launch_script
     assert "--maximum-yaw-rate-deg-s 20" in launch_script
     assert "-p watchdog_deadline_ms:=250" in launch_script
     assert "-p watchdog_startup_deadline_ms:=10000" in launch_script
@@ -1155,7 +1240,7 @@ def test_asset_qualification_bridge_uses_pinned_runtime_and_returns_runner_evide
     script = str(captured["script"])
     assert "root=$HOME/.local/share/dronedream-autonomy/v0.1.0" in script
     assert 'exec "$root/venv/bin/python"' in script
-    assert "dronedream_agent_core.asset_qualification_cli" in script
+    assert "dronedream_agent_core.qualification_cli" in script
     assert 'source "$root/ros_ws-merged/install/setup.bash"' in script
     assert '--ros-workspace "$root/ros_ws-merged"' in script
     assert captured["run_dir_existed_before_runner"] is False
@@ -1321,8 +1406,32 @@ def test_completed_execution_evidence_exposes_typed_model_and_action_receipts(
         contract_id="contract-real",
         prepared_mission_sha256="9" * 64,
         workflow_evidence_chain_head="a" * 64,
-        completion_assessment=Dumpable({"accepted": True, "issue_codes": []}),
+        completion_assessment=Dumpable(
+            {
+                "accepted": True,
+                "issue_codes": [],
+                "observations": [
+                    {
+                        "step_id": "capture-1",
+                        "record_sha256": "c" * 64,
+                        "image_sha256": "d" * 64,
+                        "status": "sufficient",
+                        "findings": "Offline fixture image review.",
+                        "limitations": "No real recognition tested.",
+                    }
+                ],
+            }
+        ),
         completion_model_call=Dumpable(model_call),
+        mission_outcome=None,
+        observation_input_summary=Dumpable(
+            {
+                "capture_action_count": 1,
+                "supplied_capture_count": 1,
+                "image_count": 1,
+                "issue_codes": [],
+            }
+        ),
         checkpoint_decisions=[SimpleNamespace(model_call=Dumpable(model_call))],
         runtime_action_receipts=[
             Dumpable({"step_id": "action-001", "action": "pickup", "status": "accepted"})
@@ -1339,6 +1448,10 @@ def test_completed_execution_evidence_exposes_typed_model_and_action_receipts(
     evidence = manager.execution_evidence(thread_id)
 
     assert evidence["result"]["completion_model_call"] == model_call
+    assert evidence["result"]["observation_input_summary"]["supplied_capture_count"] == 1
+    assert evidence["result"]["completion_assessment"]["observations"][0]["findings"] == (
+        "Offline fixture image review."
+    )
     assert evidence["result"]["checkpoint_model_calls"] == [model_call]
     assert evidence["result"]["runtime_action_receipts"] == [
         {"step_id": "action-001", "action": "pickup", "status": "accepted"}
@@ -1353,12 +1466,12 @@ def test_completed_execution_evidence_exposes_typed_model_and_action_receipts(
 # 输出：
 #   None：不返回业务数据。
 def test_release_runtime_manifest_is_reproducible_across_rebuilds() -> None:
-    script = (
-        Path(__file__).resolve().parents[1] / "scripts" / "build-autonomy-windows.ps1"
-    ).read_text(encoding="utf-8")
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "build-windows.ps1").read_text(
+        encoding="utf-8"
+    )
 
     assert '$env:SOURCE_DATE_EPOCH = "946684800"' in script
     assert "source_date_epoch = 946684800" in script
     assert "generated_at_utc" not in script
-    assert "scripts\\runtime_depth_safety_worker.py" in script
-    assert 'runtimeResources "runtime_depth_safety_worker.py"' in script
+    assert "scripts\\perception.py" in script
+    assert 'runtimeResources "perception.py"' in script

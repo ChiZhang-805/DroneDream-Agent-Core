@@ -41,9 +41,12 @@ class AirspacePreferences:
     def __post_init__(self) -> None:
         if any(type(v) not in (int, float) or not math.isfinite(v) for v in asdict(self).values()):
             raise ValueError("AIRSPACE_PREFERENCES_NONFINITE")
-        if not (0.25 <= self.resolution_m and 0 <= self.margin_m <= 3
-                and 0 <= self.indoor_lower_fraction < self.indoor_upper_fraction <= 1
-                and 0 < self.outdoor_lower_agl_m < self.outdoor_upper_agl_m <= 50):
+        if not (
+            self.resolution_m >= 0.25
+            and 0 <= self.margin_m <= 3
+            and 0 <= self.indoor_lower_fraction < self.indoor_upper_fraction <= 1
+            and 0 < self.outdoor_lower_agl_m < self.outdoor_upper_agl_m <= 50
+        ):
             raise ValueError("AIRSPACE_PREFERENCES_INVALID")
 
 
@@ -64,9 +67,11 @@ class HeightBand:
 # 输出：
 #   checked：有限的三维坐标。
 def checked_point(point) -> Point:
-    if (not isinstance(point, (tuple, list)) or len(point) != 3
-            or any(type(v) not in (int, float) or abs(v) > 1e6 or not math.isfinite(v)
-                   for v in point)):
+    if (
+        not isinstance(point, (tuple, list))
+        or len(point) != 3
+        or any(type(v) not in (int, float) or abs(v) > 1e6 or not math.isfinite(v) for v in point)
+    ):
         raise ValueError("AIRSPACE_POINT_INVALID")
     checked = tuple(float(v) for v in point)
     return checked
@@ -85,28 +90,44 @@ class PreferredAirspace:
     #   preferences：经过验证的软偏好。
     # 输出：
     #   self：只提供静态偏好的空间场，不授予运动权限。
-    def __init__(self, semantic: dict, binding: dict, radius_m: float, height_m: float,
-                 preferences: AirspacePreferences | None = None):
-        if any(type(v) not in (int, float) or not math.isfinite(v) or not 0 < v <= 6
-               for v in (radius_m, height_m)):
+    def __init__(
+        self,
+        semantic: dict,
+        binding: dict,
+        radius_m: float,
+        height_m: float,
+        preferences: AirspacePreferences | None = None,
+    ):
+        if any(
+            type(v) not in (int, float) or not math.isfinite(v) or not 0 < v <= 6
+            for v in (radius_m, height_m)
+        ):
             raise ValueError("AIRSPACE_ENVELOPE_INVALID")
         self.radius = radius_m
         self.half_height = height_m / 2
         primitives = semantic.get("collision_primitives", [])
         runtime = semantic.get("runtime_collision_primitives", [])
-        if (not isinstance(primitives, list) or not isinstance(runtime, list)
-                or not 1 <= len(primitives) + len(runtime) <= 100_000):
+        if (
+            not isinstance(primitives, list)
+            or not isinstance(runtime, list)
+            or not 1 <= len(primitives) + len(runtime) <= 100_000
+        ):
             raise ValueError("AIRSPACE_GEOMETRY_INVALID")
         # 两层取并集：渲染精细几何和实际仿真保守包络均不能被另一层漏掉。
         self.bounds = [primitive_bounds(item) for item in (*primitives, *runtime)]
         self._index: dict[tuple[int, int], list[int]] = defaultdict(list)
         self._columns: OrderedDict[tuple[int, int], tuple[HeightBand, ...]] = OrderedDict()
-        terrain = [bound for item, bound in zip((*primitives, *runtime), self.bounds, strict=True)
-                   if item.get("semantic") == "terrain"]
+        terrain = [
+            bound
+            for item, bound in zip((*primitives, *runtime), self.bounds, strict=True)
+            if item.get("semantic") == "terrain"
+        ]
         self.domain = None
         if terrain and semantic.get("coordinate_frame") == "ENU":
-            self.domain = (tuple(min(b[0][i] for b in terrain) for i in range(2)),
-                           tuple(max(b[1][i] for b in terrain) for i in range(2)))
+            self.domain = (
+                tuple(min(b[0][i] for b in terrain) for i in range(2)),
+                tuple(max(b[1][i] for b in terrain) for i in range(2)),
+            )
         self._terrain = terrain
         selected_preferences = preferences or AirspacePreferences()
         if self.domain is not None and preferences is None:
@@ -121,9 +142,14 @@ class PreferredAirspace:
                     resolution_m=selected_preferences.resolution_m * 2.0,
                 )
         self.preferences = selected_preferences
-        self.binding = {"sources": binding, "semantic_sha256": sha256_json(semantic),
-                        "radius_m": radius_m, "height_m": height_m,
-                        "preferences": asdict(self.preferences), "schema_version": VERSION}
+        self.binding = {
+            "sources": binding,
+            "semantic_sha256": sha256_json(semantic),
+            "radius_m": radius_m,
+            "height_m": height_m,
+            "preferences": asdict(self.preferences),
+            "schema_version": VERSION,
+        }
         self.sha256 = sha256_json(self.binding)
         if self.domain is None:
             return
@@ -159,17 +185,25 @@ class PreferredAirspace:
         step, margin = self.preferences.resolution_m, self.preferences.margin_m
         x, y = key[0] * step, key[1] * step
         reach = self.radius + margin
-        covered_terrain = [high[2] for low, high in self._terrain
-                          if low[0] <= x - reach and high[0] >= x + step + reach
-                   and low[1] <= y - reach and high[1] >= y + step + reach
-                          ]
+        covered_terrain = [
+            high[2]
+            for low, high in self._terrain
+            if low[0] <= x - reach
+            and high[0] >= x + step + reach
+            and low[1] <= y - reach
+            and high[1] >= y + step + reach
+        ]
         if not covered_terrain:
             return ()
         occupied = []
         for index in self._index.get(key, ()):
             low, high = self.bounds[index]
-            if (low[0] <= x + step + reach and high[0] >= x - reach
-                    and low[1] <= y + step + reach and high[1] >= y - reach):
+            if (
+                low[0] <= x + step + reach
+                and high[0] >= x - reach
+                and low[1] <= y + step + reach
+                and high[1] >= y - reach
+            ):
                 occupied.append((low[2], high[2]))
         occupied.sort()
         merged: list[list[float]] = []
@@ -182,8 +216,11 @@ class PreferredAirspace:
         for index, (_, floor) in enumerate(merged):
             ceiling = merged[index + 1][0] if index + 1 < len(merged) else None
             lower = floor + self.half_height + margin
-            upper = (ceiling - self.half_height - margin if ceiling is not None
-                     else floor + self.preferences.outdoor_upper_agl_m)
+            upper = (
+                ceiling - self.half_height - margin
+                if ceiling is not None
+                else floor + self.preferences.outdoor_upper_agl_m
+            )
             if upper <= lower:
                 continue
             if ceiling is None:
@@ -195,8 +232,9 @@ class PreferredAirspace:
                 preferred_low = lower + (upper - lower) * self.preferences.indoor_lower_fraction
                 preferred_high = lower + (upper - lower) * self.preferences.indoor_upper_fraction
             if preferred_high > preferred_low:
-                bands.append(HeightBand(
-                    floor, ceiling, lower, upper, preferred_low, preferred_high))
+                bands.append(
+                    HeightBand(floor, ceiling, lower, upper, preferred_low, preferred_high)
+                )
         result = tuple(bands)
         self._columns[key] = result
         if len(self._columns) > 200_000:
@@ -212,9 +250,15 @@ class PreferredAirspace:
     def band_at(self, point: Point) -> HeightBand | None:
         point = checked_point(point)
         key = tuple(math.floor(v / self.preferences.resolution_m) for v in point[:2])
-        band = next((band for band in self.column(key)
-                     if band.minimum_center_z_m <= point[2]
-                     and (band.ceiling_z_m is None or point[2] <= band.maximum_center_z_m)), None)
+        band = next(
+            (
+                band
+                for band in self.column(key)
+                if band.minimum_center_z_m <= point[2]
+                and (band.ceiling_z_m is None or point[2] <= band.maximum_center_z_m)
+            ),
+            None,
+        )
         return band
 
     # 功能：
@@ -227,8 +271,9 @@ class PreferredAirspace:
         band = self.band_at(point)
         if band is None:
             return 1.0
-        distance = max(band.preferred_lower_z_m - point[2],
-                       point[2] - band.preferred_upper_z_m, 0.0)
+        distance = max(
+            band.preferred_lower_z_m - point[2], point[2] - band.preferred_upper_z_m, 0.0
+        )
         cost = min(4.0, distance / max(0.25, band.preferred_upper_z_m - band.preferred_lower_z_m))
         return cost
 
@@ -241,9 +286,14 @@ class PreferredAirspace:
     def context(self, point: Point) -> dict[str, Any]:
         point = checked_point(point)
         band = self.band_at(point)
-        result = {"schema_version": VERSION, "airspace_sha256": self.sha256,
-                  "authority": "preference-only", "available": band is not None,
-                  "coordinate_frame": "ENU", "query_position_m": list(point)}
+        result = {
+            "schema_version": VERSION,
+            "airspace_sha256": self.sha256,
+            "authority": "preference-only",
+            "available": band is not None,
+            "coordinate_frame": "ENU",
+            "query_position_m": list(point),
+        }
         if band is None:
             return result
         step = self.preferences.resolution_m
@@ -257,8 +307,14 @@ class PreferredAirspace:
                 if other is not None and abs(other.floor_z_m - band.floor_z_m) <= step:
                     samples.append((other.floor_z_m - band.floor_z_m) / (direction * step))
             gradients.append(sum(samples) / len(samples) if samples else 0.0)
-        result.update({"height_band": asdict(band), "floor_gradient_xy": gradients,
-                       "deviation_cost": self.cost(point), "requires_live_clearance": True})
+        result.update(
+            {
+                "height_band": asdict(band),
+                "floor_gradient_xy": gradients,
+                "deviation_cost": self.cost(point),
+                "requires_live_clearance": True,
+            }
+        )
         return result
 
     # 功能：
@@ -277,22 +333,38 @@ class PreferredAirspace:
                     current = set(self.column((x, y))) if x <= self.last[0] else set()
                     for band in active.keys() - current:
                         start = active.pop(band)
-                        volumes.append([(start + x) * step / 2, (y + 0.5) * step,
-                                        (band.preferred_lower_z_m + band.preferred_upper_z_m) / 2,
-                                        (x - start) * step, step,
-                                        band.preferred_upper_z_m - band.preferred_lower_z_m,
-                                        band.floor_z_m, band.ceiling_z_m])
+                        volumes.append(
+                            [
+                                (start + x) * step / 2,
+                                (y + 0.5) * step,
+                                (band.preferred_lower_z_m + band.preferred_upper_z_m) / 2,
+                                (x - start) * step,
+                                step,
+                                band.preferred_upper_z_m - band.preferred_lower_z_m,
+                                band.floor_z_m,
+                                band.ceiling_z_m,
+                            ]
+                        )
                     for band in current - active.keys():
                         active[band] = x
                     if len(volumes) > 200_000:
                         raise ValueError("AIRSPACE_RENDER_BUDGET_EXCEEDED")
         volumes.sort()
-        snapshot = {"schema_version": VERSION, "binding": self.binding,
-                    "airspace_sha256": self.sha256, "coordinate_frame": "ENU",
-                    "authority": "preference-only", "volumes": volumes,
-                    "obstacles": [[*low, *high] for low, high in self.bounds],
-                    "volume_layout": "cx,cy,cz,size_x,size_y,size_z,floor_z,ceiling_z_or_null",
-                    "limitations": ["static-map-only", "conservative-AABB-envelope",
-                                    "unknown-outside-terrain", "live-safety-required"]}
+        snapshot = {
+            "schema_version": VERSION,
+            "binding": self.binding,
+            "airspace_sha256": self.sha256,
+            "coordinate_frame": "ENU",
+            "authority": "preference-only",
+            "volumes": volumes,
+            "obstacles": [[*low, *high] for low, high in self.bounds],
+            "volume_layout": "cx,cy,cz,size_x,size_y,size_z,floor_z,ceiling_z_or_null",
+            "limitations": [
+                "static-map-only",
+                "conservative-AABB-envelope",
+                "unknown-outside-terrain",
+                "live-safety-required",
+            ],
+        }
         snapshot["snapshot_sha256"] = sha256_json(snapshot)
         return snapshot

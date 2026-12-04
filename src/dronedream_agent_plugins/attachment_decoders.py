@@ -155,7 +155,7 @@ def _decode_pdf(source: Path) -> tuple[str, dict[str, object]]:
         else [
             sys.executable,
             "-m",
-            "dronedream_agent_plugins._attachment_pdf_worker",
+            "dronedream_agent_plugins._pdf_worker",
         ]
     )
     payload = decode_json(

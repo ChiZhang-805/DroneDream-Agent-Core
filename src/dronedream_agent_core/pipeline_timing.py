@@ -5,7 +5,7 @@ import sys
 import time
 from collections.abc import Callable
 
-from .sensor_frame_clock import SensorFrameTime
+from .frame_clock import SensorFrameTime
 
 _MAXIMUM_NS = (1 << 63) - 1
 

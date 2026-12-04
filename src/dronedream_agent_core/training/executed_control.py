@@ -11,14 +11,15 @@ import math
 from dronedream_plugin_sdk.protocol import copy_json
 
 from ..contracts import NormalizedPilotControl, QuaternionWxyz, RuntimeLocalSafetyCommand, Vector3
-from ..control_execution_evidence import ControlApplicationRecord, validate_application_binding
-from ..control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..control_evidence import ControlApplicationRecord, validate_application_binding
+from ..feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..feature_encoders import RealtimeFeatureSnapshot, world_enu_to_body
 from ..hashing import sha256_json
-from ..pilot_control_mapping import PilotControlLimits
-from ..realtime_feature_encoders import RealtimeFeatureSnapshot, world_enu_to_body
+from ..pilot_mapping import PilotControlLimits
 from .flight_environment import PilotAction, SafetyPositionControl
 
 NATIVE_ACTION_COORDINATE_FRAME = "evaluated-control-body"
+
 
 # 功能：
 #   重新校验并独立持有实际回执及原始命令，再检查其精确绑定，不授予任何运动权限。
@@ -48,8 +49,9 @@ def _control_evidence(command, application):
 def _validated_limits(limits: PilotControlLimits) -> PilotControlLimits:
     if not isinstance(limits, PilotControlLimits):
         raise ValueError("pilot control limits must use their declared contract")
-    limits = PilotControlLimits(limits.horizontal_speed_mps, limits.vertical_speed_mps,
-                                limits.yaw_rate_dps)
+    limits = PilotControlLimits(
+        limits.horizontal_speed_mps, limits.vertical_speed_mps, limits.yaw_rate_dps
+    )
     return limits
 
 
@@ -64,9 +66,13 @@ def _validated_limits(limits: PilotControlLimits) -> PilotControlLimits:
 # 输出：
 #   applied：实际四轴动作或明确区分的位置及速度前馈动作。
 #   expired：是否记录了过期命令后的安全悬停。
-def executed_training_action(snapshot: dict, command: RuntimeLocalSafetyCommand,
-                             application: ControlApplicationRecord, *, limits: PilotControlLimits
-                             ) -> tuple[PilotAction | SafetyPositionControl, bool]:
+def executed_training_action(
+    snapshot: dict,
+    command: RuntimeLocalSafetyCommand,
+    application: ControlApplicationRecord,
+    *,
+    limits: PilotControlLimits,
+) -> tuple[PilotAction | SafetyPositionControl, bool]:
     command, application = _control_evidence(command, application)
     limits = _validated_limits(limits)
     if application.accepted_at_unix_ms < command.generated_at_unix_ms:
@@ -75,36 +81,54 @@ def executed_training_action(snapshot: dict, command: RuntimeLocalSafetyCommand,
     if application.transport == "velocity-ned":
         if expired:
             raise ValueError("PX4_TRAINING_RECEIPT_OUTSIDE_COMMAND_LIFETIME")
-        control = executed_pilot_control(snapshot, command, application, limits=limits,
-                                          execution_frame=True)
+        control = executed_pilot_control(
+            snapshot, command, application, limits=limits, execution_frame=True
+        )
         # 序列化包含契约身份字段，只有以下四个具名轴是动作，不能依赖字典字段顺序。
-        applied = PilotAction(mode="pilot-control", axes=[
-            control.forward_axis, control.right_axis, control.up_axis, control.yaw_axis,
-        ])
+        applied = PilotAction(
+            mode="pilot-control",
+            axes=[
+                control.forward_axis,
+                control.right_axis,
+                control.up_axis,
+                control.yaw_axis,
+            ],
+        )
         return applied, expired
     if application.safety_action == "replan":
         selected = command.decision.selected_velocity_mps
-        if (expired or application.position_ned_m is None
-                or application.control_source != "deterministic-brake"
-                or command.decision.selected_yaw_rate_dps != 0
-                or application.yaw_rate_application is not None
-                or any(abs(actual - expected) > 1e-6 for actual, expected in zip(
-                    application.velocity_ned_mps, (selected.y, selected.x, -selected.z),
-                    strict=True))):
+        if (
+            expired
+            or application.position_ned_m is None
+            or application.control_source != "deterministic-brake"
+            or command.decision.selected_yaw_rate_dps != 0
+            or application.yaw_rate_application is not None
+            or any(
+                abs(actual - expected) > 1e-6
+                for actual, expected in zip(
+                    application.velocity_ned_mps, (selected.y, selected.x, -selected.z), strict=True
+                )
+            )
+        ):
             raise ValueError("PX4_TRAINING_REPLAN_RECEIPT_NOT_VERIFIABLE")
         applied = SafetyPositionControl(
             position_ned_m=application.position_ned_m,
             velocity_feedforward_ned_mps=application.velocity_ned_mps,
-            yaw_heading_deg=application.yaw_heading_deg, safety_action="replan")
+            yaw_heading_deg=application.yaw_heading_deg,
+            safety_action="replan",
+        )
         return applied, expired
-    if (application.position_ned_m is None or any(application.velocity_ned_mps)
-            or application.safety_action != "hold"
-            or application.control_source != "deterministic-brake"
-            or any(command.decision.selected_velocity_mps.model_dump().values())
-            or command.decision.selected_yaw_rate_dps != 0
-            or application.yaw_rate_application is not None):
+    if (
+        application.position_ned_m is None
+        or any(application.velocity_ned_mps)
+        or application.safety_action != "hold"
+        or application.control_source != "deterministic-brake"
+        or any(command.decision.selected_velocity_mps.model_dump().values())
+        or command.decision.selected_yaw_rate_dps != 0
+        or application.yaw_rate_application is not None
+    ):
         raise ValueError("PX4_TRAINING_HOLD_RECEIPT_NOT_VERIFIABLE")
-    applied = PilotAction(mode="hold", axes=[0.] * 4)
+    applied = PilotAction(mode="hold", axes=[0.0] * 4)
     return applied, expired
 
 
@@ -117,9 +141,12 @@ def executed_training_action(snapshot: dict, command: RuntimeLocalSafetyCommand,
 #   limits：速度变化采用的固定物理尺度。
 # 输出：
 #   cost：有限且非负的动作变化代价。
-def transport_command_change_squared(previous: ControlApplicationRecord | None,
-                                     current: ControlApplicationRecord, *,
-                                     limits: PilotControlLimits) -> float:
+def transport_command_change_squared(
+    previous: ControlApplicationRecord | None,
+    current: ControlApplicationRecord,
+    *,
+    limits: PilotControlLimits,
+) -> float:
     limits = _validated_limits(limits)
     if not isinstance(current, ControlApplicationRecord) or (
         previous is not None and not isinstance(previous, ControlApplicationRecord)
@@ -127,18 +154,22 @@ def transport_command_change_squared(previous: ControlApplicationRecord | None,
         raise ValueError("TRAINING_CONTROL_EVIDENCE_TYPE_INVALID")
     current = ControlApplicationRecord.model_validate(current.model_dump(mode="python"))
     if previous is None:
-        cost = 0.
+        cost = 0.0
         return cost
     previous = ControlApplicationRecord.model_validate(previous.model_dump(mode="python"))
-    scales = (limits.horizontal_speed_mps, limits.horizontal_speed_mps,
-              limits.vertical_speed_mps)
+    scales = (limits.horizontal_speed_mps, limits.horizontal_speed_mps, limits.vertical_speed_mps)
     try:
-        velocity_change = sum(((a-b)/scale)**2 for a, b, scale in zip(
-            current.velocity_ned_mps, previous.velocity_ned_mps, scales, strict=True))
+        velocity_change = sum(
+            ((a - b) / scale) ** 2
+            for a, b, scale in zip(
+                current.velocity_ned_mps, previous.velocity_ned_mps, scales, strict=True
+            )
+        )
         # 先各自取模，不能先减去两个极大航向导致溢出或损失小角度变化。
-        heading_change = (current.yaw_heading_deg % 360
-                          - previous.yaw_heading_deg % 360 + 180) % 360 - 180
-        cost = velocity_change + (heading_change / 180.)**2
+        heading_change = (
+            current.yaw_heading_deg % 360 - previous.yaw_heading_deg % 360 + 180
+        ) % 360 - 180
+        cost = velocity_change + (heading_change / 180.0) ** 2
     except OverflowError as error:
         raise ValueError("TRAINING_COMMAND_CHANGE_COST_NONFINITE") from error
     if not math.isfinite(cost):
@@ -158,9 +189,14 @@ def transport_command_change_squared(previous: ControlApplicationRecord | None,
 #   execution_frame：True 使用执行姿态，False 使用输入姿态。
 # 输出：
 #   control：前、右、上与顺时针偏航四个归一化控制幅度。
-def executed_pilot_control(snapshot: dict, command: RuntimeLocalSafetyCommand,
-                           application: ControlApplicationRecord, *, limits: PilotControlLimits,
-                           execution_frame: bool = False) -> NormalizedPilotControl:
+def executed_pilot_control(
+    snapshot: dict,
+    command: RuntimeLocalSafetyCommand,
+    application: ControlApplicationRecord,
+    *,
+    limits: PilotControlLimits,
+    execution_frame: bool = False,
+) -> NormalizedPilotControl:
     if type(execution_frame) is not bool:
         raise ValueError("DEMONSTRATION_EXECUTION_FRAME_INVALID")
     if type(snapshot) is not dict:

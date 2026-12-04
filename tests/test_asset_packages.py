@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from dronedream_agent_app.asset_import_service import AssetImportService
+from dronedream_agent_app.asset_import import AssetImportService
 from dronedream_agent_app.storage import AppStore, AssetImportError
 from dronedream_agent_core.asset_packages import (
     AssetFile,

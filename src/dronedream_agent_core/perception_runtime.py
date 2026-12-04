@@ -42,8 +42,8 @@ from .control_timing import (
 )
 from .control_uncertainty import finite_positive_number
 from .dynamic_clearance import fresh_free_voxels, reachable_track_box_observed_free
+from .feature_encoders import parse_realtime_control_input
 from .hashing import sha256_json
-from .local_world_model import MetricVoxelMap
 from .navigation_context import bounded_navigation_context as _bounded_strategic_navigation_context
 from .navigation_snapshot import NavigationSnapshotRequest, compile_navigation_snapshot
 from .navigation_snapshot import (
@@ -56,12 +56,12 @@ from .perception_evidence import (
     freeze_perception_frame,
 )
 from .prompts import TEXT_NAVIGATION_ADVISOR
-from .realtime_feature_encoders import parse_realtime_control_input
-from .runtime_sensor_contracts import (
+from .sensor_contracts import (
     RuntimeMultimodalSensorSnapshot,
     RuntimeSensorEnvelope,
     RuntimeSensorRegistry,
 )
+from .world_model import MetricVoxelMap
 
 if TYPE_CHECKING:
     from .model_harness.model_port import StructuredCallResult, StructuredModelPort
@@ -742,14 +742,22 @@ def request_text_navigation_decision(
     # Only our owned process facade may move validation across the IPC boundary.
     # It executes this same function with an actual LocalPolicyPort in the child,
     # so malformed/hash-mismatched outputs remain rejected before publication.
-    from .process_local_policy_port import ProcessLocalPolicyPort
+    from .policy_worker import ProcessLocalPolicyPort
+
     if isinstance(port, ProcessLocalPolicyPort):
-        return port.request_navigation(snapshot=snapshot, context_id=context_id,
-            multimodal=multimodal, control_deadline_monotonic=control_deadline_monotonic)
+        return port.request_navigation(
+            snapshot=snapshot,
+            context_id=context_id,
+            multimodal=multimodal,
+            control_deadline_monotonic=control_deadline_monotonic,
+        )
     snapshot = copy_json(snapshot, limit=8 * 1024 * 1024)
-    local_deadline = ({"control_deadline_monotonic": control_deadline_monotonic}
+    local_deadline = (
+        {"control_deadline_monotonic": control_deadline_monotonic}
         if control_deadline_monotonic is not None
-        and getattr(port, "supports_control_deadline", False) is True else {})
+        and getattr(port, "supports_control_deadline", False) is True
+        else {}
+    )
     result = port.call(
         role="local_navigation_advisor",
         output_type=TextNavigationDecision,
@@ -1074,15 +1082,19 @@ def _compile_and_request_navigation_decision(
     invocation_deadline_monotonic: float | None = None,
 ) -> _NavigationWorkerResult:
     # 工作槽排队时间也消耗原观测期限；已无派发余量时不再编译大型地图快照。
-    if (invocation_deadline_monotonic is not None
-            and time.monotonic() + LOCAL_DISPATCH_RESERVE_MS / 1000 >= invocation_deadline_monotonic):
+    if (
+        invocation_deadline_monotonic is not None
+        and time.monotonic() + LOCAL_DISPATCH_RESERVE_MS / 1000 >= invocation_deadline_monotonic
+    ):
         return _NavigationWorkerResult(
-            snapshot=None, failure_reason="CONTROL_SOURCE_EXPIRED_DURING_PREPARATION")
+            snapshot=None, failure_reason="CONTROL_SOURCE_EXPIRED_DURING_PREPARATION"
+        )
     try:
         if (request is None) == (prepared_snapshot is None):
             raise ValueError("NAVIGATION_WORKER_INPUT_OWNERSHIP_INVALID")
-        snapshot = (compile_navigation_snapshot(request)
-                    if request is not None else prepared_snapshot)
+        snapshot = (
+            compile_navigation_snapshot(request) if request is not None else prepared_snapshot
+        )
     except ValueError as error:
         return _NavigationWorkerResult(
             snapshot=None,
@@ -1102,8 +1114,11 @@ def _compile_and_request_navigation_decision(
             snapshot=snapshot,
             context_id=context_id,
             multimodal=multimodal,
-            control_deadline_monotonic=(invocation_deadline_monotonic - LOCAL_DISPATCH_RESERVE_MS / 1000
-                if invocation_deadline_monotonic is not None else None),
+            control_deadline_monotonic=(
+                invocation_deadline_monotonic - LOCAL_DISPATCH_RESERVE_MS / 1000
+                if invocation_deadline_monotonic is not None
+                else None
+            ),
         )
     except Exception as error:
         return _NavigationWorkerResult(
@@ -1706,8 +1721,11 @@ class EventDrivenIndoorNavigationCoordinator:
             result = pending.future.result()
         except Exception:
             return False, False
-        ready = (isinstance(result, _NavigationWorkerResult)
-                 and result.failure_reason is None and result.model_result is not None)
+        ready = (
+            isinstance(result, _NavigationWorkerResult)
+            and result.failure_reason is None
+            and result.model_result is not None
+        )
         return False, ready
 
     # 功能：
@@ -1754,13 +1772,13 @@ class EventDrivenIndoorNavigationCoordinator:
         )
 
     # 功能：
-    #   隔离超时工作并按需复位候选传输；不能杀死已运行线程，旧任务结束前不并发启动新工作。
+    #   隔离超时或目标失效的工作；不能杀死已运行线程，旧任务结束前不并发启动新工作。
     # 输入：
-    #   future：超时的推理或路径重验工作。
+    #   future：超时或目标失效的推理或路径重验工作。
     #   reset_transport：是否要求候选模型端口更换失效连接。
     # 输出：
     #   None：不返回业务数据。
-    def _quarantine_timed_out_work(self, future: Future, *, reset_transport: bool) -> None:
+    def _quarantine_obsolete_work(self, future: Future, *, reset_transport: bool) -> None:
         future.cancel()
         self._expired_local_future = future
         if reset_transport:
@@ -1908,8 +1926,10 @@ class EventDrivenIndoorNavigationCoordinator:
             type(navigation_goal_id) is not str or not 1 <= len(navigation_goal_id) <= 160
         ):
             raise ValueError("NAVIGATION_GOAL_ID_INVALID")
-        observe_history = (self.control_output_mode == CONTINUOUS_CONTROL_MODE
-                           and getattr(self.port, 'supports_observation_history', False) is True)
+        observe_history = (
+            self.control_output_mode == CONTINUOUS_CONTROL_MODE
+            and getattr(self.port, "supports_observation_history", False) is True
+        )
         if type(observation_only) is not bool or observation_only and not observe_history:
             raise ValueError("NAVIGATION_OBSERVATION_ONLY_MODE_INVALID")
         pending_at_entry = self.request_pending
@@ -1947,15 +1967,22 @@ class EventDrivenIndoorNavigationCoordinator:
             source_issue = "CONTINUOUS_FEATURE_SCHEMA_INVALID"
             try:
                 features, features_fresh, source_deadline = parse_realtime_control_input(
-                    realtime_feature_snapshot, now_unix_ms=now_unix_ms)
-                source_issue = "CONTINUOUS_FEATURE_NOT_FRESH" if features.ready_for_control else "CONTINUOUS_FEATURE_NOT_READY"
+                    realtime_feature_snapshot, now_unix_ms=now_unix_ms
+                )
+                source_issue = (
+                    "CONTINUOUS_FEATURE_NOT_FRESH"
+                    if features.ready_for_control
+                    else "CONTINUOUS_FEATURE_NOT_READY"
+                )
                 if not features_fresh:
                     raise ValueError("continuous features are stale or not ready")
                 source_issue = "CONTINUOUS_FEATURE_CONTRACT_INCOMPLETE"
                 if features.policy_feature_contract_sha256() is None:
                     raise ValueError("continuous feature contract is incomplete")
                 source_issue = "CONTINUOUS_FEATURE_DEADLINE_INVALID"
-                self._input_preparation_timing["feature_remaining_ms"] = max(0, source_deadline - now_unix_ms)
+                self._input_preparation_timing["feature_remaining_ms"] = max(
+                    0, source_deadline - now_unix_ms
+                )
                 source_deadline = self._feature_deadline_latch.restrict(
                     source_unix_ms=min(
                         e.observed_at_unix_ms
@@ -1970,7 +1997,8 @@ class EventDrivenIndoorNavigationCoordinator:
                     raise ValueError("continuous source deadline too close for publication")
             except (ValueError, TypeError) as error:
                 observation_sha256 = self._record_rejected_training_observation(
-                    health=health, goal_position_m=goal_position_m,
+                    health=health,
+                    goal_position_m=goal_position_m,
                     strategic_context=strategic_context,
                     realtime_feature_snapshot=realtime_feature_snapshot,
                     now_unix_ms=now_unix_ms,
@@ -2118,7 +2146,8 @@ class EventDrivenIndoorNavigationCoordinator:
             else None
         )
         if (
-            not observe_history and invocation_deadline is not None
+            not observe_history
+            and invocation_deadline is not None
             and time.monotonic() + LOCAL_DISPATCH_RESERVE_MS / 1000 >= invocation_deadline
         ):
             return IndoorNavigationCycleReceipt(
@@ -2129,9 +2158,15 @@ class EventDrivenIndoorNavigationCoordinator:
                 hold_reason="CONTROL_SOURCE_EXPIRED_DURING_PREPARATION",
             )
         prime = getattr(self.port, "prime_multimodal", None)
-        if (callable(prime) and not pending_at_entry and not observation_only
-                and (invocation_deadline is None
-                     or time.monotonic() + LOCAL_DISPATCH_RESERVE_MS / 1000 < invocation_deadline)):
+        if (
+            callable(prime)
+            and not pending_at_entry
+            and not observation_only
+            and (
+                invocation_deadline is None
+                or time.monotonic() + LOCAL_DISPATCH_RESERVE_MS / 1000 < invocation_deadline
+            )
+        ):
             try:
                 prime(copy.deepcopy(media))
             except Exception as error:
@@ -2144,15 +2179,22 @@ class EventDrivenIndoorNavigationCoordinator:
                     **_failure_diagnostic(error, stage="model-invocation"),
                 )
         freeze_started = time.monotonic()
-        direct_observation = (self.control_output_mode == CONTINUOUS_CONTROL_MODE
-                              and not self.include_candidate_paths)
+        direct_observation = (
+            self.control_output_mode == CONTINUOUS_CONTROL_MODE and not self.include_candidate_paths
+        )
         # 连续模式不搜索路径：在地图唯一写者线程生成相同八米观测即可。
         # 候选搜索仍在后台运行，必须持有独占局部地图，不能借用活跃地图。
         snapshot_request = NavigationSnapshotRequest(
-            world=(self.fusion.world if direct_observation else self.fusion.world.navigation_clone(
-                center_m=frame.localization_position_m,
-                radius_m=self._NAVIGATION_LIVE_EVIDENCE_RADIUS_M)),
-            frame=frame, health=health,
+            world=(
+                self.fusion.world
+                if direct_observation
+                else self.fusion.world.navigation_clone(
+                    center_m=frame.localization_position_m,
+                    radius_m=self._NAVIGATION_LIVE_EVIDENCE_RADIUS_M,
+                )
+            ),
+            frame=frame,
+            health=health,
             goal_position_m=goal_position_m,
             required_clearance_m=self.required_clearance_m,
             candidate_speed_mps=self.candidate_speed_mps,
@@ -2184,26 +2226,45 @@ class EventDrivenIndoorNavigationCoordinator:
                 snapshot_request = None
         except ValueError as error:
             return IndoorNavigationCycleReceipt(
-                sequence=self._sequence, trigger=trigger, perception_health=health,
-                model_action="not-invoked", hold_reason="METRIC_NAVIGATION_SNAPSHOT_UNAVAILABLE",
-                **_failure_diagnostic(error, stage="snapshot-compilation"))
+                sequence=self._sequence,
+                trigger=trigger,
+                perception_health=health,
+                model_action="not-invoked",
+                hold_reason="METRIC_NAVIGATION_SNAPSHOT_UNAVAILABLE",
+                **_failure_diagnostic(error, stage="snapshot-compilation"),
+            )
         freeze_finished = time.monotonic()
-        self._input_preparation_timing = {**self._input_preparation_timing,
+        self._input_preparation_timing = {
+            **self._input_preparation_timing,
             "validation_and_media_ms": (freeze_started - preparation_started_monotonic) * 1000,
-            "world_freeze_ms": 0. if direct_observation else (freeze_finished - freeze_started) * 1000,
-            "direct_observation_ms": (freeze_finished - freeze_started) * 1000 if direct_observation else 0.,
+            "world_freeze_ms": (
+                0.0 if direct_observation else (freeze_finished - freeze_started) * 1000
+            ),
+            "direct_observation_ms": (
+                (freeze_finished - freeze_started) * 1000 if direct_observation else 0.0
+            ),
         }
         if pending_at_entry or observation_only:
             return None
-        if (invocation_deadline is not None
-                and freeze_finished + LOCAL_DISPATCH_RESERVE_MS / 1000 >= invocation_deadline):
+        if (
+            invocation_deadline is not None
+            and freeze_finished + LOCAL_DISPATCH_RESERVE_MS / 1000 >= invocation_deadline
+        ):
             return IndoorNavigationCycleReceipt(
-                sequence=self._sequence, trigger=trigger, perception_health=health,
-                model_action="not-invoked", hold_reason="CONTROL_SOURCE_EXPIRED_DURING_PREPARATION")
+                sequence=self._sequence,
+                trigger=trigger,
+                perception_health=health,
+                model_action="not-invoked",
+                hold_reason="CONTROL_SOURCE_EXPIRED_DURING_PREPARATION",
+            )
         future = self._executor.submit(
-            _compile_and_request_navigation_decision, request=snapshot_request,
-            prepared_snapshot=prepared_snapshot, port=self.port, context_id=context_id,
-            multimodal=media, invocation_deadline_monotonic=invocation_deadline,
+            _compile_and_request_navigation_decision,
+            request=snapshot_request,
+            prepared_snapshot=prepared_snapshot,
+            port=self.port,
+            context_id=context_id,
+            multimodal=media,
+            invocation_deadline_monotonic=invocation_deadline,
         )
         self._pending = _PendingNavigationCycle(
             sequence=self._sequence,
@@ -2257,7 +2318,7 @@ class EventDrivenIndoorNavigationCoordinator:
         return observed_sha256
 
     # 功能：
-    #   回收已结束的隔离工作，只提取真实调用回执，绝不重新采用超时动作。
+    #   回收已结束的隔离工作，只提取真实调用回执，绝不重新采用超时或目标失效的动作。
     # 输入：
     #   self：持有唯一隔离工作槽的协调器。
     # 输出：
@@ -2319,10 +2380,28 @@ class EventDrivenIndoorNavigationCoordinator:
         revalidation = self._pending_revalidation
         if revalidation is not None:
             if not revalidation.future.done():
+                if (
+                    current_goal_position_m is not None
+                    and current_goal_position_m != revalidation.goal_position_m
+                    or current_navigation_goal_id is not None
+                    and current_navigation_goal_id != revalidation.navigation_goal_id
+                ):
+                    self._pending_revalidation = None
+                    self._clear_active_control()
+                    self._quarantine_obsolete_work(revalidation.future, reset_transport=False)
+                    return IndoorNavigationCycleReceipt(
+                        sequence=revalidation.sequence,
+                        trigger=revalidation.trigger,
+                        snapshot_sha256=revalidation.snapshot_sha256,
+                        perception_health=current_health(),
+                        model_action=revalidation.model_action,
+                        model_call_id=revalidation.model_call_id,
+                        hold_reason="MODEL_NAVIGATION_GOAL_CHANGED_DURING_CALL",
+                    )
                 age_seconds = (now_unix_ms - revalidation.submitted_at_unix_ms) / 1_000.0
                 if age_seconds < 0 or age_seconds > revalidation.maximum_decision_age_seconds:
                     self._pending_revalidation = None
-                    self._quarantine_timed_out_work(revalidation.future, reset_transport=False)
+                    self._quarantine_obsolete_work(revalidation.future, reset_transport=False)
                     return IndoorNavigationCycleReceipt(
                         sequence=revalidation.sequence,
                         trigger=revalidation.trigger,
@@ -2351,6 +2430,7 @@ class EventDrivenIndoorNavigationCoordinator:
                 or current_navigation_goal_id is not None
                 and current_navigation_goal_id != revalidation.navigation_goal_id
             ):
+                self._clear_active_control()
                 return IndoorNavigationCycleReceipt(
                     **base,
                     hold_reason="MODEL_NAVIGATION_GOAL_CHANGED_DURING_CALL",
@@ -2405,11 +2485,30 @@ class EventDrivenIndoorNavigationCoordinator:
         if pending is None:
             return None
         if not pending.future.done():
+            if (
+                current_goal_position_m is not None
+                and current_goal_position_m != pending.goal_position_m
+                or current_navigation_goal_id is not None
+                and current_navigation_goal_id != pending.navigation_goal_id
+            ):
+                self._pending = None
+                self._clear_active_control()
+                self._quarantine_obsolete_work(
+                    pending.future,
+                    reset_transport=self.control_output_mode != CONTINUOUS_CONTROL_MODE,
+                )
+                return IndoorNavigationCycleReceipt(
+                    sequence=pending.sequence,
+                    trigger=pending.trigger,
+                    perception_health=current_health(),
+                    model_action="superseded",
+                    hold_reason="MODEL_NAVIGATION_GOAL_CHANGED_DURING_CALL",
+                )
             age_seconds = (now_unix_ms - pending.submitted_at_unix_ms) / 1_000.0
             if 0 <= age_seconds <= pending.maximum_decision_age_seconds:
                 return None
             self._pending = None
-            self._quarantine_timed_out_work(
+            self._quarantine_obsolete_work(
                 pending.future, reset_transport=self.control_output_mode != CONTINUOUS_CONTROL_MODE
             )
             if self.control_output_mode == CONTINUOUS_CONTROL_MODE:
@@ -2498,6 +2597,7 @@ class EventDrivenIndoorNavigationCoordinator:
             or current_navigation_goal_id is not None
             and current_navigation_goal_id != pending.navigation_goal_id
         ):
+            self._clear_active_control()
             return IndoorNavigationCycleReceipt(
                 **base,
                 hold_reason="MODEL_NAVIGATION_GOAL_CHANGED_DURING_CALL",
@@ -2669,6 +2769,20 @@ class EventDrivenIndoorNavigationCoordinator:
         ).target_m
         return target
 
+    def _clear_active_control(self) -> None:
+        """Revoke both path and pilot leases while preserving immutable call evidence."""
+        self._active_path = ()
+        self._active_hold_until_unix_ms = 0
+        self._active_path_until_unix_ms = 0
+        self._active_model_call_id = None
+        self._active_source_expert = None
+        self._active_selected_candidate_id = None
+        self._active_path_sha256 = None
+        self._active_navigation_goal_id = None
+        self._active_controller_step_scale = 1.0
+        self._active_pilot_control = None
+        self._active_navigation_snapshot_sha256 = None
+
     # 功能：
     #   按当前时间和语义目标查询模型租约，提供有界参考及四轴意图，关闭或时钟回退时撤销授权。
     # 输入：
@@ -2716,17 +2830,7 @@ class EventDrivenIndoorNavigationCoordinator:
             # changes.  Holding at the measured position also covers repeated
             # coordinates on a round trip, where position equality alone
             # cannot distinguish the outbound and return intentions.
-            self._active_path = ()
-            self._active_hold_until_unix_ms = 0
-            self._active_path_until_unix_ms = 0
-            self._active_model_call_id = None
-            self._active_source_expert = None
-            self._active_selected_candidate_id = None
-            self._active_path_sha256 = None
-            self._active_navigation_goal_id = None
-            self._active_controller_step_scale = 1.0
-            self._active_pilot_control = None
-            self._active_navigation_snapshot_sha256 = None
+            self._clear_active_control()
             return NavigationControlDirective(
                 target_m=current_position_m,
                 model_navigation_authorized=False,

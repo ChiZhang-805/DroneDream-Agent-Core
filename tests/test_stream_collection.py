@@ -9,15 +9,15 @@ from unittest.mock import Mock
 
 import pytest
 from clock_fixtures import isolate_time
-from test_native_action_risk_artifacts import native_episode
-from test_offline_flight_learning import UnitEnvironment
-from test_px4_training_lifecycle import environment
-from test_runtime_evidence_inventory import receipt
-from test_training_observation_boundary import current_request
-from test_training_runtime_evidence import pose
+from test_flight_learning import UnitEnvironment
+from test_risk_capture import native_episode
+from test_runtime_inventory import receipt
+from test_training_evidence import pose
+from test_training_lifecycle import environment
+from test_training_observation import current_request
 
 from dronedream_agent_core.contracts import RuntimeLocalSafetyCommand, RuntimeLocalSafetyObservation
-from dronedream_agent_core.control_execution_evidence import ControlApplicationRecord
+from dronedream_agent_core.control_evidence import ControlApplicationRecord
 from dronedream_agent_core.hashing import sha256_json
 from dronedream_agent_core.runtime_evidence import (
     control_evidence_inventory,
@@ -419,7 +419,7 @@ def test_stream_submission_never_waits_for_previous_application(tmp_path, monkey
 def test_nominal_teacher_rejects_invalid_observed_latency(latency):
     from test_counterfactual_teacher import action, state, teacher
 
-    from dronedream_agent_core.pilot_control_mapping import PilotControlLimits
+    from dronedream_agent_core.pilot_mapping import PilotControlLimits
 
     with pytest.raises(ValueError, match="OBSERVED_LATENCY"):
         teacher().evaluate(
@@ -438,7 +438,7 @@ def test_nominal_teacher_rejects_invalid_observed_latency(latency):
 def test_measured_latency_cannot_be_replaced_by_faster_configured_delay():
     from test_counterfactual_teacher import action, state, teacher
 
-    from dronedream_agent_core.pilot_control_mapping import PilotControlLimits
+    from dronedream_agent_core.pilot_mapping import PilotControlLimits
 
     evaluator, limits = teacher(wall_x=1.05), PilotControlLimits(1.0, 1.0, 20.0)
     original = evaluator.evaluate(state(), action(-0.5), limits)
@@ -459,7 +459,7 @@ def test_measured_latency_cannot_be_replaced_by_faster_configured_delay():
 #   None：不返回业务数据。
 def test_safety_hold_without_model_motion_authority_is_retained_as_intervention(tmp_path):
     from dronedream_agent_core.contracts import Vector3
-    from dronedream_agent_core.control_execution_evidence import control_application_record
+    from dronedream_agent_core.control_evidence import control_application_record
     from dronedream_agent_core.training.stream_capture import stream_visit
 
     episode, _, capture, packed = stream_fixture(tmp_path)
@@ -565,8 +565,10 @@ def test_offline_visual_encoder_is_closed_on_success_and_failure(monkeypatch, fa
 
     encoder = SimpleNamespace(sha256="a" * 64, input_contract={"test": "fixture"}, close=Mock())
     monkeypatch.setattr(module, "FrozenVisualEncoder", lambda _: encoder)
-    reset = {"visual_encoder_sha256": "b" * 64 if failure == "binding" else encoder.sha256,
-             "visual_input_contract": encoder.input_contract}
+    reset = {
+        "visual_encoder_sha256": "b" * 64 if failure == "binding" else encoder.sha256,
+        "visual_input_contract": encoder.input_contract,
+    }
 
     # 功能：
     #   进入绑定编码器上下文，并按配置模拟离线处理错误。
@@ -575,7 +577,9 @@ def test_offline_visual_encoder_is_closed_on_success_and_failure(monkeypatch, fa
     # 输出：
     #   None：不返回业务数据。
     def validate():
-        with module._bound_visual_encoder(SimpleNamespace(visual_package="fixture", visual_encoder=None), reset):
+        with module._bound_visual_encoder(
+            SimpleNamespace(visual_package="fixture", visual_encoder=None), reset
+        ):
             if failure == "body":
                 raise ValueError("fixture read failure")
 
@@ -616,17 +620,20 @@ def test_stream_cli_annotation_and_action_conditioned_risk_share_grounded_source
     import sys
     from pathlib import Path
 
-    from dronedream_agent_core.training.action_risk_artifacts import load_action_risk_dataset
+    from dronedream_agent_core.training.risk_artifacts import load_action_risk_dataset
 
     episode, config, _, packed = stream_fixture(tmp_path)
     finalize_stream_captures(episode, [packed], write_new=_write_new)
     teacher = tmp_path / "teacher.json"
-    teacher.write_text(config.model_copy(update={
-        'risk_label_semantics': 'observation-clearance-v2'}).model_dump_json())
+    teacher.write_text(
+        config.model_copy(
+            update={"risk_label_semantics": "observation-clearance-v2"}
+        ).model_dump_json()
+    )
     scripts = Path(__file__).resolve().parents[1] / "scripts"
     for filename, output in (
-        ("annotate_local_policy_dagger.py", "behavior"),
-        ("build_native_action_risk_dataset.py", "risk"),
+        ("annotate_dagger.py", "behavior"),
+        ("build_risk.py", "risk"),
     ):
         monkeypatch.setattr(
             sys,

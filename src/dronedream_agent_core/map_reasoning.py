@@ -15,7 +15,7 @@ from dronedream_plugin_sdk.protocol import encode_json
 from .assets import MAX_SEMANTIC_BYTES, _load_object, _text, _text_list
 from .contracts import GraphRoute, MapAsset, MapCatalog, RouteQuery
 from .hashing import sha256_json
-from .map_gap_refinement import diagnose_map_gaps
+from .map_refinement import diagnose_map_gaps
 from .navigation import shortest_route
 
 MAX_INCLUDED_NODES = 96

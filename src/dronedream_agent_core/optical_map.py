@@ -14,9 +14,9 @@ from pathlib import Path
 
 import numpy as np
 
-from .local_map_alignment import MapSurfaceIndex
-from .map_surface_geometry import MAX_INDEX_MESH_TRIANGLES, MAX_MESH_TRIANGLES
+from .map_alignment import MapSurfaceIndex
 from .plugin_files import portable_plugin_path, read_plugin_file
+from .surface_geometry import MAX_INDEX_MESH_TRIANGLES, MAX_MESH_TRIANGLES
 
 MAX_MAP_RESOURCES = 2048
 MAX_MAP_RESOURCE_BYTES = 256 * 1024 * 1024
@@ -132,7 +132,7 @@ def _obj_triangles(raw, scale):
             ab, ac = b - a, c - a
             return float(ab[0] * ac[1] - ab[1] * ac[0])
 
-        def inside_or_on(point, a, b, c):
+        def inside_or_on(point, a, b, c, *, orientation=orientation, tolerance=tolerance):
             turns = orientation * np.array(
                 [cross2(a, b, point), cross2(b, c, point), cross2(c, a, point)]
             )
@@ -154,9 +154,7 @@ def _obj_triangles(raw, scale):
                     if candidate not in {previous, current, following}
                 ):
                     continue
-                polygon_faces.append(
-                    (polygon[previous], polygon[current], polygon[following])
-                )
+                polygon_faces.append((polygon[previous], polygon[current], polygon[following]))
                 del remaining[position]
                 clipped = True
                 break
@@ -210,9 +208,7 @@ def _obj_triangles(raw, scale):
             centered = component_triangles - component_triangles[0, 0]
             volume = float(
                 np.sum(
-                    np.einsum(
-                        "ij,ij->i", centered[:, 0], np.cross(centered[:, 1], centered[:, 2])
-                    )
+                    np.einsum("ij,ij->i", centered[:, 0], np.cross(centered[:, 1], centered[:, 2]))
                 )
                 / 6
             )
@@ -230,8 +226,9 @@ def _obj_triangles(raw, scale):
         if len(components) != 1:
             raise ValueError("OPTICAL_MAP_DISCONNECTED_MESH_REQUIRES_SOLID_CONTRACT")
         referenced = scaled_vertices[np.asarray(sorted(adjacency))]
-        plane_normal = np.cross(triangles[0, 1] - triangles[0, 0],
-                                triangles[0, 2] - triangles[0, 0])
+        plane_normal = np.cross(
+            triangles[0, 1] - triangles[0, 0], triangles[0, 2] - triangles[0, 0]
+        )
         plane_normal /= np.linalg.norm(plane_normal)
         span = max(float(np.ptp(referenced, axis=0).max()), 1.0)
         if np.max(np.abs((referenced - triangles[0, 0]) @ plane_normal)) > 1e-10 * span:
@@ -253,7 +250,10 @@ def _resource(root, relative, dependencies):
     if previous is not None and previous != record:
         raise ValueError("OPTICAL_MAP_RESOURCE_CHANGED")
     dependencies[relative] = record
-    if len(dependencies) > MAX_MAP_RESOURCES or sum(d["bytes"] for d in dependencies.values()) > MAX_MAP_RESOURCE_BYTES:
+    if (
+        len(dependencies) > MAX_MAP_RESOURCES
+        or sum(d["bytes"] for d in dependencies.values()) > MAX_MAP_RESOURCE_BYTES
+    ):
         raise ValueError("OPTICAL_MAP_RESOURCE_BUDGET_EXCEEDED")
     return data
 

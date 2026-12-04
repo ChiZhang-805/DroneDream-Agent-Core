@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 import pytest
-from test_ready_control_scheduling import conditions, waiting
+from test_control_scheduling import conditions, waiting
 
 from dronedream_agent_core import runtime_scheduling as scheduling
 

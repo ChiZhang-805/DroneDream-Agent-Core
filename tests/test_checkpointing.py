@@ -475,9 +475,9 @@ def test_checkpoint_atomic_write_preserves_unowned_collision(tmp_path, monkeypat
     from types import SimpleNamespace
 
     from dronedream_agent_core import checkpointing as module
-    from dronedream_agent_core import runtime_control_io
+    from dronedream_agent_core import control_files
 
-    monkeypatch.setattr(runtime_control_io, "uuid4", lambda: SimpleNamespace(hex="a" * 32))
+    monkeypatch.setattr(control_files, "uuid4", lambda: SimpleNamespace(hex="a" * 32))
     path = tmp_path / "decision.json"
     temporary = path.with_name(f".{path.name}.{'a' * 32}.tmp")
     temporary.write_text("other owner", encoding="utf-8")

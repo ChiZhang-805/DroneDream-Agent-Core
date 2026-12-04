@@ -9,7 +9,7 @@ from pathlib import Path
 
 from dronedream_plugin_sdk.protocol import decode_json, encode_json
 
-from .runtime_control_io import publish_runtime_json
+from .control_files import publish_runtime_json
 from .runtime_phase import phase_context
 
 ACTIVE_SNAPSHOTS: ContextVar[ExecutorSnapshots | None] = ContextVar(

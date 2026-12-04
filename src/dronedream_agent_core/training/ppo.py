@@ -20,12 +20,12 @@ from pydantic import Field, model_validator
 from torch import nn
 
 from ..contracts import StrictModel
-from ..control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..feature_encoders import POLICY_REALTIME_FEATURE_COUNT
 from ..hashing import sha256_json
-from ..local_policy_training import LocalPolicyTrainingSample, NumpyLocalPolicyModel, _arrays
-from ..pilot_control_mapping import PilotControlLimits
+from ..pilot_mapping import PilotControlLimits
 from ..plugin_files import check_plain_plugin_path, read_plugin_file
-from ..realtime_feature_encoders import POLICY_REALTIME_FEATURE_COUNT
+from ..policy_training import LocalPolicyTrainingSample, NumpyLocalPolicyModel, _arrays
 from .evidence_snapshot import detach_evidence
 from .flight_environment import (
     MODES,

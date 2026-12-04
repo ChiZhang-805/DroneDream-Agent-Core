@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .runtime_control_io import read_runtime_object
+from .control_files import read_runtime_object
 
 ENDING_PHASES = frozenset({"LANDING", "LANDED", "COMPLETE", "FAILED"})
 MAXIMUM_PHASE_BYTES = 64 * 1024

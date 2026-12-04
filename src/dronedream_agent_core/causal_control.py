@@ -3,7 +3,7 @@
 import math
 from numbers import Real
 
-from .control_feature_contract import SENSOR_FEATURE_COUNT
+from .feature_contract import SENSOR_FEATURE_COUNT
 from .hashing import sha256_json
 from .temporal_evidence import ObservationHistory, TemporalEvidence
 

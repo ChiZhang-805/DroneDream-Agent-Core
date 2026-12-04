@@ -8,18 +8,13 @@ import json
 from pathlib import Path
 from typing import Any
 
+from pydantic.json_schema import models_json_schema
+
 from dronedream_agent_core.asset_packages import (
     AssetImportJob,
     AssetIR,
     DDPkgManifest,
     QualificationBinding,
-)
-from dronedream_agent_core.asset_pair_qualification import (
-    AssetPairQualificationJob,
-    AssetPairQualificationPlan,
-    AssetPairQualificationReceipt,
-    AssetQualificationInputs,
-    AssetQualificationPluginCheck,
 )
 from dronedream_agent_core.contracts import (
     BodyFrameControlIntent,
@@ -74,10 +69,14 @@ from dronedream_agent_core.contracts import (
     ToolReceipt,
     VehicleAsset,
 )
-from dronedream_agent_core.control_execution_evidence import ControlApplicationRecord
-from dronedream_agent_core.local_policy_packages import (
-    LocalPolicyQualificationReceipt,
-    LocalPolicySimulationAdmissionReceipt,
+from dronedream_agent_core.control_evidence import ControlApplicationRecord
+from dronedream_agent_core.feature_encoders import RealtimeFeatureSnapshot
+from dronedream_agent_core.pair_qualification import (
+    AssetPairQualificationJob,
+    AssetPairQualificationPlan,
+    AssetPairQualificationReceipt,
+    AssetQualificationInputs,
+    AssetQualificationPluginCheck,
 )
 from dronedream_agent_core.plugin_contracts import (
     CapabilityBrokerReceipt,
@@ -85,7 +84,10 @@ from dronedream_agent_core.plugin_contracts import (
     PluginManifest,
     PluginSnapshot,
 )
-from dronedream_agent_core.realtime_feature_encoders import RealtimeFeatureSnapshot
+from dronedream_agent_core.policy_packages import (
+    LocalPolicyQualificationReceipt,
+    LocalPolicySimulationAdmissionReceipt,
+)
 
 CONTRACTS = (
     ControlApplicationRecord,
@@ -177,19 +179,25 @@ def _json_bytes(value: Any) -> bytes:
 # 输出：
 #   files：目标文件名到完整输出字节的映射。
 def expected_files() -> dict[str, bytes]:
-    files: dict[str, bytes] = {}
-    index_entries: list[dict[str, str]] = []
-    for contract in CONTRACTS:
-        filename = f"{contract.__name__}.schema.json"
-        payload = _json_bytes(contract.model_json_schema())
-        files[filename] = payload
-        index_entries.append(
-            {
-                "contract": contract.__name__,
-                "file": filename,
-                "sha256": hashlib.sha256(payload).hexdigest(),
-            }
-        )
+    # One bundle keeps shared definitions together. Consumers select a contract
+    # through the explicit JSON pointer in the index, not a generated filename.
+    references, schema = models_json_schema(
+        [(contract, "validation") for contract in CONTRACTS],
+        title="DroneDream contracts",
+    )
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    payload = _json_bytes(schema)
+    digest = hashlib.sha256(payload).hexdigest()
+    files = {"schema.json": payload}
+    index_entries = [
+        {
+            "contract": contract.__name__,
+            "file": "schema.json",
+            "pointer": references[(contract, "validation")]["$ref"],
+            "sha256": digest,
+        }
+        for contract in CONTRACTS
+    ]
     files["index.json"] = _json_bytes(
         {
             "schema_version": "dronedream.schema-index.v1",

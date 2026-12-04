@@ -31,8 +31,8 @@ export PYTHONDONTWRITEBYTECODE=1
 export CUDA_VISIBLE_DEVICES="$gpu_index"
 export OMP_NUM_THREADS=2
 export MKL_NUM_THREADS=2
-"$py" -I -B "$bundle_root/scripts/verify_training_bundle.py" --bundle "$bundle_root" --sha256 "$bundle_sha" --check-installed
-"$py" -B "$bundle_root/scripts/verify_causal_control_data.py" --dataset "$data_root" --sha256 "$data_sha"
+"$py" -I -B "$bundle_root/scripts/verify_bundle.py" --bundle "$bundle_root" --sha256 "$bundle_sha" --check-installed
+"$py" -B "$bundle_root/scripts/verify_controls.py" --dataset "$data_root" --sha256 "$data_sha"
 "$py" -I -c 'from dronedream_agent_core.training.causal_device import causal_training_device; print(causal_training_device("cuda"))'
 protected_roots=("$bundle_root" "$data_root" "$environment_root")
 encoder_args=()
@@ -47,7 +47,7 @@ run_root="$("$py" -I -c 'from pathlib import Path; import sys; p=Path(sys.argv[1
 # 既有成功和失败作业都保留；重试必须另用新目录，不覆盖原证据。
 mkdir -p -- "$(dirname -- "$run_root")"
 mkdir -- "$run_root"
-timeout --signal=TERM --kill-after=30s 3600 "$py" -B "$bundle_root/scripts/train_causal_control_role.py" \
+timeout --signal=TERM --kill-after=30s 3600 "$py" -B "$bundle_root/scripts/train_control.py" \
   --expert-role "$role" --device cuda --cpu-threads 2 \
   --train "$data_root/training-replay.jsonl" --validation "$data_root/validation-replay.jsonl" \
   --training-observations "$data_root/training-observations.jsonl" \
@@ -58,6 +58,6 @@ timeout --signal=TERM --kill-after=30s 3600 "$py" -B "$bundle_root/scripts/train
   --config "$bundle_root/training/control/$recipe.json" \
   --regularization-config "$bundle_root/training/control/regularization.json" \
   --output "$run_root/candidate" "${encoder_args[@]}" > "$run_root/training.log" 2>&1
-timeout --signal=TERM --kill-after=30s 600 "$py" -B "$bundle_root/scripts/validate_causal_control_role.py" \
+timeout --signal=TERM --kill-after=30s 600 "$py" -B "$bundle_root/scripts/validate_control.py" \
   --candidate "$run_root/candidate" --output "$run_root/validation.json" > "$run_root/validation.log" 2>&1
 printf '%s\n' 'Candidate trained and CPU ONNX validated; no flight qualification or product update.'

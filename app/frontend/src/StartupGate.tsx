@@ -5,8 +5,8 @@ import type { Session } from "@supabase/supabase-js";
 import { appApi } from "./api";
 import { desktopBrowserAuthConfigured, signInWithDesktopBrowser } from "./auth";
 import { localeSafeError, useI18n, type AppLocale } from "./i18n";
-import { StartupDroneScene } from "./StartupDroneScene";
-import { StartupSettingsDialog } from "./StartupSettingsDialog";
+import { StartupDroneScene } from "./StartupScene";
+import { StartupSettingsDialog } from "./StartupSettings";
 import { evaluateStartupReadiness } from "./startupReadiness";
 import {
   beginRuntimeBaseInstall,
@@ -217,7 +217,7 @@ export function StartupGate({
 
   return <main className="startup-gate">
     <header className="startup-gate-header">
-      <img src="/brand/dronedream-agent-lockup.png" className="startup-lockup" alt="DroneDream · AGENT" />
+      <img src="/brand/lockup.png" className="startup-lockup" alt="DroneDream · AGENT" />
       <button className="startup-settings-button" onClick={() => setSettingsOpen(true)} aria-label={tr("设置", "Settings")}><Settings /></button>
     </header>
     <section className="startup-hero">

@@ -9,9 +9,9 @@ from io import BytesIO
 from uuid import UUID
 
 import pytest
-from test_asset_pair_qualification import _fixtures, _runtime_evidence
+from test_pair_qualification import _fixtures, _runtime_evidence
 
-import dronedream_agent_core.asset_pair_qualification as qualification
+import dronedream_agent_core.pair_qualification as qualification
 
 
 # 功能：

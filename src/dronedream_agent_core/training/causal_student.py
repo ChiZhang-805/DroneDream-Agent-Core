@@ -15,9 +15,9 @@ from ..causal_control import (
     CONTROL_STATE_WIDTH,
     CausalControlHistory,
 )
-from ..control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..expert_routing import NAVIGATION_EXPERT_ROLES
+from ..feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
 from ..hashing import sha256_json
-from ..local_expert_harness import NAVIGATION_EXPERT_ROLES
 from .causal_policy import CausalExample, CausalPilotPolicy, _validated_observation, example_tensors
 from .flight_environment import MODES, FlightObservation, PilotAction
 
@@ -29,14 +29,17 @@ from .flight_environment import MODES, FlightObservation, PilotAction
 # 输出：
 #   validated：已重新检查并独立持有记录容器的飞行观测。
 def _validated_flight_observation(observation: FlightObservation) -> FlightObservation:
-    if (not isinstance(observation, FlightObservation)
-            or not isinstance(observation.prior_observations, list)
-            or len(observation.prior_observations) > 32):
+    if (
+        not isinstance(observation, FlightObservation)
+        or not isinstance(observation.prior_observations, list)
+        or len(observation.prior_observations) > 32
+    ):
         raise ValueError("CAUSAL_STUDENT_OBSERVATION_INVALID")
     payload = observation.model_dump(mode="python", exclude={"sample", "prior_observations"})
     payload["sample"] = _validated_observation(observation.sample)
-    payload["prior_observations"] = [_validated_observation(prior)
-                                     for prior in observation.prior_observations]
+    payload["prior_observations"] = [
+        _validated_observation(prior) for prior in observation.prior_observations
+    ]
     validated = FlightObservation.model_validate(payload, strict=True)
     return validated
 
@@ -48,18 +51,27 @@ def _validated_flight_observation(observation: FlightObservation) -> FlightObser
 #   observation：已通过本模块入口验证的观测。
 # 输出：
 #   None：不返回业务数据。
-def _append_validated_history(history: CausalControlHistory,
-                              observation: FlightObservation) -> None:
+def _append_validated_history(
+    history: CausalControlHistory, observation: FlightObservation
+) -> None:
     for prior in observation.prior_observations:
         latest = history.history.latest
         if latest is None or prior.temporal_evidence.observed_at_unix_ms > (
             latest.observed_at_unix_ms
         ):
-            history.append(prior.temporal_evidence, prior.state_features,
-                           prior.realtime_features, prior.realtime_valid_mask)
+            history.append(
+                prior.temporal_evidence,
+                prior.state_features,
+                prior.realtime_features,
+                prior.realtime_valid_mask,
+            )
     sample = observation.sample
-    history.append(sample.temporal_evidence, sample.state_features,
-                   sample.realtime_features, sample.realtime_valid_mask)
+    history.append(
+        sample.temporal_evidence,
+        sample.state_features,
+        sample.realtime_features,
+        sample.realtime_valid_mask,
+    )
 
 
 # 功能：
@@ -97,11 +109,13 @@ class CausalStudent:
         # Initialize kernels before any environment starts. These tensors are
         # not observations, training examples, or movement authorizations.
         config = model.config
-        columns = [torch.zeros(1, CONTROL_STATE_WIDTH),
-                   torch.zeros(1, CONTROL_REALTIME_WIDTH),
-                   torch.zeros(1, CONTROL_REALTIME_WIDTH),
-                   torch.zeros(1, config.history_length, CONTROL_HISTORY_WIDTH),
-                   torch.zeros(1, config.history_length)]
+        columns = [
+            torch.zeros(1, CONTROL_STATE_WIDTH),
+            torch.zeros(1, CONTROL_REALTIME_WIDTH),
+            torch.zeros(1, CONTROL_REALTIME_WIDTH),
+            torch.zeros(1, config.history_length, CONTROL_HISTORY_WIDTH),
+            torch.zeros(1, config.history_length),
+        ]
         if config.visual_feature_count:
             columns.append(torch.zeros(1, config.visual_feature_count))
         with torch.inference_mode():
@@ -150,26 +164,30 @@ class CausalStudent:
             self.last_timing = {
                 "sequence": observation.sequence,
                 "input_preparation_ms": (time.perf_counter() - started) * 1000,
-                "actor_sampling_ms": 0.,
+                "actor_sampling_ms": 0.0,
             }
-            result = PilotAction(mode="hold", axes=[0.] * 4)
+            result = PilotAction(mode="hold", axes=[0.0] * 4)
             return result
         rows, mask = self.history.values()
-        columns = example_tensors([CausalExample(observation.sample, rows, mask,
-                                                 "student-live-observation")],
-                                  self.model.config.visual_feature_count)
+        columns = example_tensors(
+            [CausalExample(observation.sample, rows, mask, "student-live-observation")],
+            self.model.config.visual_feature_count,
+        )
         prepared = time.perf_counter()
         _, modes, risk, axes = self._predict(columns)
-        if any(not isinstance(value, torch.Tensor) or tuple(value.shape) != shape
-               for value, shape in ((modes, (1, 4)), (risk, (1, 1)), (axes, (1, 4)))):
+        if any(
+            not isinstance(value, torch.Tensor) or tuple(value.shape) != shape
+            for value, shape in ((modes, (1, 4)), (risk, (1, 1)), (axes, (1, 4)))
+        ):
             raise ValueError("CAUSAL_STUDENT_OUTPUT_SHAPE_INVALID")
         if not all(torch.isfinite(value).all() for value in (modes, risk, axes)):
             raise ValueError("CAUSAL_STUDENT_NONFINITE_OUTPUT")
         if not ((risk >= 0) & (risk <= 1)).all() or not ((axes >= -1) & (axes <= 1)).all():
             raise ValueError("CAUSAL_STUDENT_OUTPUT_RANGE_INVALID")
         mode = MODES[int(modes[0].argmax())]
-        result = PilotAction(mode=mode,
-                             axes=axes[0].tolist() if mode == "pilot-control" else [0.] * 4)
+        result = PilotAction(
+            mode=mode, axes=axes[0].tolist() if mode == "pilot-control" else [0.0] * 4
+        )
         self.last_timing = {
             "sequence": observation.sequence,
             "input_preparation_ms": (prepared - started) * 1000,
@@ -202,62 +220,84 @@ class OnnxCausalStudent(CausalStudent):
 
         from .artifact_assembly import validate_embedded_graph
 
-        if (not isinstance(onnx_content, bytes) or not 0 < len(onnx_content) <= 256 * 1024 * 1024
-                or not isinstance(receipt_content, bytes)):
+        if (
+            not isinstance(onnx_content, bytes)
+            or not 0 < len(onnx_content) <= 256 * 1024 * 1024
+            or not isinstance(receipt_content, bytes)
+        ):
             raise ValueError("CAUSAL_STUDENT_ONNX_CONTENT_INVALID")
         receipt = decode_json(receipt_content, limit=4 * 1024 * 1024)
         self.artifact_sha256 = hashlib.sha256(onnx_content).hexdigest()
-        if (not isinstance(receipt, dict)
-                or receipt.get("artifact_sha256") != self.artifact_sha256
-                or receipt.get("expert_role") != expert_role
-                or receipt.get("config") != model.config.model_dump()
-                or receipt.get("feature_contract_sha256")
-                != CURRENT_POLICY_FEATURE_CONTRACT_SHA256):
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("artifact_sha256") != self.artifact_sha256
+            or receipt.get("expert_role") != expert_role
+            or receipt.get("config") != model.config.model_dump()
+            or receipt.get("feature_contract_sha256") != CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+        ):
             raise ValueError("CAUSAL_STUDENT_ONNX_RECEIPT_MISMATCH")
-        self.input_names = ["state_features", "realtime_features", "realtime_valid_mask",
-                            "control_history", "control_history_mask"]
+        self.input_names = [
+            "state_features",
+            "realtime_features",
+            "realtime_valid_mask",
+            "control_history",
+            "control_history_mask",
+        ]
         if model.config.visual_feature_count:
             self.input_names.append("visual_features")
         self.output_names = ["candidate_scores", "action_scores", "risk_score", "pilot_control"]
-        validate_embedded_graph(onnx_content, input_names=self.input_names,
-                                output_names=self.output_names)
+        validate_embedded_graph(
+            onnx_content, input_names=self.input_names, output_names=self.output_names
+        )
         options = ort.SessionOptions()
         options.intra_op_num_threads = options.inter_op_num_threads = 1
         options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        self.session = ort.InferenceSession(onnx_content, sess_options=options,
-                                            providers=["CPUExecutionProvider"])
+        self.session = ort.InferenceSession(
+            onnx_content, sess_options=options, providers=["CPUExecutionProvider"]
+        )
         metadata = self.session.get_modelmeta().custom_metadata_map
-        expected = {"architecture": "causal-gru-control",
-                    "feature_contract_sha256": CURRENT_POLICY_FEATURE_CONTRACT_SHA256,
-                    "history_contract_sha256": CONTROL_HISTORY_CONTRACT_SHA256,
-                    "history_length": str(model.config.history_length),
-                    "config_sha256": sha256_json(model.config)}
+        expected = {
+            "architecture": "causal-gru-control",
+            "feature_contract_sha256": CURRENT_POLICY_FEATURE_CONTRACT_SHA256,
+            "history_contract_sha256": CONTROL_HISTORY_CONTRACT_SHA256,
+            "history_length": str(model.config.history_length),
+            "config_sha256": sha256_json(model.config),
+        }
         if any(metadata.get(key) != value for key, value in expected.items()):
             raise ValueError("CAUSAL_STUDENT_ONNX_METADATA_MISMATCH")
         super().__init__(model, expert_role=expert_role)
-        shapes = [(1, CONTROL_STATE_WIDTH), (1, CONTROL_REALTIME_WIDTH),
-                  (1, CONTROL_REALTIME_WIDTH),
-                  (1, model.config.history_length, CONTROL_HISTORY_WIDTH),
-                  (1, model.config.history_length)]
+        shapes = [
+            (1, CONTROL_STATE_WIDTH),
+            (1, CONTROL_REALTIME_WIDTH),
+            (1, CONTROL_REALTIME_WIDTH),
+            (1, model.config.history_length, CONTROL_HISTORY_WIDTH),
+            (1, model.config.history_length),
+        ]
         if model.config.visual_feature_count:
             shapes.append((1, model.config.visual_feature_count))
         # Deterministic numerical probes are not fabricated sensor observations.
         random = np.random.default_rng(805)
-        self.startup_maximum_absolute_error = 0.
+        self.startup_maximum_absolute_error = 0.0
         for _ in range(3):
-            columns = [torch.from_numpy(random.uniform(-.5, .5, shape).astype(np.float32))
-                       for shape in shapes]
-            columns[2].fill_(1.)
-            columns[4].fill_(1.)
+            columns = [
+                torch.from_numpy(random.uniform(-0.5, 0.5, shape).astype(np.float32))
+                for shape in shapes
+            ]
+            columns[2].fill_(1.0)
+            columns[4].fill_(1.0)
             with torch.inference_mode():
                 reference, actual = self.model(*columns), self._predict(columns)
             for original, exported in zip(reference, actual, strict=True):
                 error = float((original - exported).abs().max())
-                if (not torch.isfinite(original).all() or not torch.isfinite(exported).all()
-                        or error > 1e-5):
+                if (
+                    not torch.isfinite(original).all()
+                    or not torch.isfinite(exported).all()
+                    or error > 1e-5
+                ):
                     raise ValueError("CAUSAL_STUDENT_ONNX_DIFFERS_FROM_CHECKPOINT")
                 self.startup_maximum_absolute_error = max(
-                    self.startup_maximum_absolute_error, error)
+                    self.startup_maximum_absolute_error, error
+                )
 
     # 功能：
     #   只运行所选 CPU 部署图并还原张量结果；推理失败不能静默切回 Torch。
@@ -267,8 +307,11 @@ class OnnxCausalStudent(CausalStudent):
     # 输出：
     #   outputs：实际 ONNX 输出转换成的 Torch 张量元组。
     def _predict(self, columns):
-        inputs = {name: value.detach().cpu().numpy()
-                  for name, value in zip(self.input_names, columns, strict=True)}
-        outputs = tuple(torch.from_numpy(value)
-                        for value in self.session.run(self.output_names, inputs))
+        inputs = {
+            name: value.detach().cpu().numpy()
+            for name, value in zip(self.input_names, columns, strict=True)
+        }
+        outputs = tuple(
+            torch.from_numpy(value) for value in self.session.run(self.output_names, inputs)
+        )
         return outputs

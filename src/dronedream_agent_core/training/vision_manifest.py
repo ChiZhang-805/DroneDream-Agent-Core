@@ -11,12 +11,12 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from dronedream_agent_core.local_vision_training import (
+from dronedream_agent_core.plugin_files import check_plain_plugin_path, read_plugin_file
+from dronedream_agent_core.vision_training import (
     LOCAL_VISION_SEMANTIC_CLASSES,
     LocalVisionTrainingSample,
     resolve_local_vision_samples,
 )
-from dronedream_agent_core.plugin_files import check_plain_plugin_path, read_plugin_file
 from dronedream_plugin_sdk.protocol import MAX_MESSAGE_BYTES, decode_json
 
 MAX_DATASET_BYTES = 256 * 1024**2
@@ -54,9 +54,14 @@ def read_vision_manifest(path: Path):
         after = os.fstat(stream.fileno())
     check_plain_plugin_path(path)
     current = path.stat()
-    if (total != opened.st_size or after.st_size != opened.st_size
-            or after.st_mtime_ns != opened.st_mtime_ns or not os.path.samestat(after, current)
-            or current.st_size != after.st_size or current.st_mtime_ns != after.st_mtime_ns):
+    if (
+        total != opened.st_size
+        or after.st_size != opened.st_size
+        or after.st_mtime_ns != opened.st_mtime_ns
+        or not os.path.samestat(after, current)
+        or current.st_size != after.st_size
+        or current.st_mtime_ns != after.st_mtime_ns
+    ):
         raise ValueError("LOCAL_VISION_DATASET_CHANGED")
     if not samples:
         raise ValueError("local vision dataset is empty")
@@ -83,8 +88,12 @@ def inspect_vision_split(root: Path, samples: list, *, allow_duplicates=False) -
         if hashlib.sha256(raw).hexdigest() != sample.image_sha256:
             raise ValueError("VISION_AUDIT_IMAGE_CHANGED")
         with Image.open(BytesIO(raw), formats=["PNG"]) as image:
-            if (image.mode != "RGB" or getattr(image, "n_frames", 1) != 1
-                    or not 1 <= image.width <= 4096 or not 1 <= image.height <= 2160):
+            if (
+                image.mode != "RGB"
+                or getattr(image, "n_frames", 1) != 1
+                or not 1 <= image.width <= 4096
+                or not 1 <= image.height <= 2160
+            ):
                 raise ValueError("VISION_AUDIT_RGB_INVALID")
             dimensions = image.size
             image.load()
@@ -93,8 +102,9 @@ def inspect_vision_split(root: Path, samples: list, *, allow_duplicates=False) -
             if not allow_duplicates:
                 raise ValueError("VISION_AUDIT_DUPLICATE_IMAGE")
         seen.add(sample.image_sha256)
-        scene_weights = [v * sample.perception_supervision_enabled
-                         for v in sample.scene_target_weights]
+        scene_weights = [
+            v * sample.perception_supervision_enabled for v in sample.scene_target_weights
+        ]
         supervision += np.array([*scene_weights, *sample.quality_target_weights]) > 0
         if mask_path is None:
             continue
@@ -102,9 +112,13 @@ def inspect_vision_split(root: Path, samples: list, *, allow_duplicates=False) -
         if hashlib.sha256(raw).hexdigest() != sample.semantic_mask_sha256:
             raise ValueError("VISION_AUDIT_MASK_CHANGED")
         with Image.open(BytesIO(raw), formats=["PNG"]) as mask:
-            if (mask.mode not in ("L", "P") or getattr(mask, "n_frames", 1) != 1
-                    or not 1 <= mask.width <= 4096 or not 1 <= mask.height <= 2160
-                    or dimensions[0] * mask.height != dimensions[1] * mask.width):
+            if (
+                mask.mode not in ("L", "P")
+                or getattr(mask, "n_frames", 1) != 1
+                or not 1 <= mask.width <= 4096
+                or not 1 <= mask.height <= 2160
+                or dimensions[0] * mask.height != dimensions[1] * mask.width
+            ):
                 raise ValueError("VISION_AUDIT_MASK_INVALID")
             pixels = np.asarray(mask, dtype=np.uint8)
             if int(pixels.max()) >= len(counts):
@@ -113,10 +127,16 @@ def inspect_vision_split(root: Path, samples: list, *, allow_duplicates=False) -
                 counts += np.bincount(pixels.reshape(-1), minlength=len(counts))
                 supervised_masks += 1
         labelled += 1
-    report = {"samples": len(samples), "unique_images": len(seen), "labelled_samples": labelled,
-              "duplicate_images": duplicates, "perception_supervised_samples": supervised_masks,
-              "semantic_pixels": counts.tolist(), "auxiliary_label_counts": supervision.tolist(),
-              "source_kinds": sorted({sample.source_kind for sample in samples})}
+    report = {
+        "samples": len(samples),
+        "unique_images": len(seen),
+        "labelled_samples": labelled,
+        "duplicate_images": duplicates,
+        "perception_supervised_samples": supervised_masks,
+        "semantic_pixels": counts.tolist(),
+        "auxiliary_label_counts": supervision.tolist(),
+        "source_kinds": sorted({sample.source_kind for sample in samples}),
+    }
     return report
 
 

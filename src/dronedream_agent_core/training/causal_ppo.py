@@ -22,7 +22,7 @@ from ..causal_control import (
     CONTROL_STATE_WIDTH,
     CausalControlHistory,
 )
-from ..control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
+from ..feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
 from ..hashing import sha256_json
 from .causal_policy import (
     CausalExample,

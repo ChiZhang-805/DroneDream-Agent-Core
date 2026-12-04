@@ -7,12 +7,12 @@ from tempfile import TemporaryDirectory
 
 from dronedream_plugin_sdk.protocol import copy_json, encode_json
 
-from ..asset_package_storage import publish_asset_directory
+from ..asset_storage import publish_asset_directory
 from ..causal_control import CONTROL_HISTORY_CONTRACT_SHA256
-from ..control_feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
-from ..local_expert_harness import NAVIGATION_EXPERT_ROLES
-from ..local_policy_packages import LocalPolicyPackageManifest, load_local_policy_package
+from ..expert_routing import NAVIGATION_EXPERT_ROLES
+from ..feature_contract import CURRENT_POLICY_FEATURE_CONTRACT_SHA256
 from ..plugin_files import check_plain_plugin_path
+from ..policy_packages import LocalPolicyPackageManifest, load_local_policy_package
 
 REQUIRED_RECURRENT_ENSEMBLE_ROLES = {
     *NAVIGATION_EXPERT_ROLES,
@@ -162,7 +162,7 @@ def assemble_causal_package(
         (staging / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
         loaded = load_local_policy_package(staging)
         # Execute tensor/metadata validation through the SAME production loader.
-        from ..local_policy_port import OnnxLocalPolicyBackend
+        from ..policy_port import OnnxLocalPolicyBackend
 
         backend = OnnxLocalPolicyBackend(loaded, execution_providers=["CPUExecutionProvider"])
         backend.close()

@@ -8,13 +8,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from test_artifact_assembly import recipe  # noqa: F401
 from test_causal_packaging import (
     base_package,  # noqa: F401
     complete_current_base,
     replacements,
     training_receipts,
 )
-from test_complete_artifact_assembly import recipe  # noqa: F401
 
 from dronedream_agent_core.training import artifact_assembly as assembly
 from dronedream_agent_core.training.ensemble_lineage import load_base_lineage
@@ -56,9 +56,10 @@ def test_small_source_read_uses_actual_size(tmp_path, monkeypatch):
         return proxy
 
     monkeypatch.setattr(Path, "open", tracked_open)
-    assert assembly.read_bound_content(
-        path, hashlib.sha256(data).hexdigest(), maximum_bytes=1024**3
-    ) == data
+    assert (
+        assembly.read_bound_content(path, hashlib.sha256(data).hexdigest(), maximum_bytes=1024**3)
+        == data
+    )
     assert reads[0].call_args.args[0] <= len(data) + 1
 
 
@@ -130,10 +131,16 @@ def test_assembly_rejects_ambiguous_receipt_bytes(recipe, tmp_path, invalid):  #
 #   value：非法字段值。
 # 输出：
 #   None：不返回业务数据。
-@pytest.mark.parametrize("field,value", [
-    ("untrusted_metric", float("nan")), ("untrusted_metric", float("inf")),
-    ("issue_codes", None), ("issue_codes", 0), ("issue_codes", ""),
-])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("untrusted_metric", float("nan")),
+        ("untrusted_metric", float("inf")),
+        ("issue_codes", None),
+        ("issue_codes", 0),
+        ("issue_codes", ""),
+    ],
+)
 def test_memory_receipt_cannot_bypass_json_boundary(recipe, field, value):  # noqa: F811
     source = next(s for s in recipe.sources if s.role == "local-navigation-policy")
     artifact = next(a for a in recipe.manifest.artifacts if a.role == source.role)
@@ -205,8 +212,14 @@ def test_causal_replacement_owns_receipt_snapshot(base_package, tmp_path, monkey
 
     monkeypatch.setattr(assembly, "read_bound_content", mutate_after_read)
     output = tmp_path / "owned-receipt"
-    assemble_causal_package(base_root=base, navigation_models=paths, navigation_receipts=receipts,
-                           output_root=output, package_id="test.owned", history_length=4)
+    assemble_causal_package(
+        base_root=base,
+        navigation_models=paths,
+        navigation_receipts=receipts,
+        output_root=output,
+        package_id="test.owned",
+        history_length=4,
+    )
     saved = json.loads((output / "training-evidence/local-navigation-policy.json").read_bytes())
     assert saved["qualified_for_flight"] is False
     assert receipts["local-navigation-policy"]["qualified_for_flight"] is True
@@ -223,7 +236,10 @@ def test_causal_replacement_owns_receipt_snapshot(base_package, tmp_path, monkey
 #   None：不返回业务数据。
 @pytest.mark.parametrize("populated", [False, True])
 def test_publication_preserves_late_destination(
-    recipe, tmp_path, monkeypatch, populated  # noqa: F811 - imported pytest fixture
+    recipe,  # noqa: F811 - imported pytest fixture
+    tmp_path,
+    monkeypatch,
+    populated,
 ):
     publish = assembly.publish_asset_directory
     output = tmp_path / "late-destination"

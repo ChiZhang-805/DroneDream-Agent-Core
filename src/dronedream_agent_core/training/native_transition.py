@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from dronedream_plugin_sdk.protocol import copy_json
 
 from ..contracts import RuntimeLocalSafetyCommand, RuntimeLocalSafetyObservation
-from ..control_execution_evidence import ControlApplicationRecord
+from ..control_evidence import ControlApplicationRecord
 from ..hashing import sha256_json
 from .executed_control import (
     NATIVE_ACTION_COORDINATE_FRAME,

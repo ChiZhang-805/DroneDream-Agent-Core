@@ -45,8 +45,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Session } from "@supabase/supabase-js";
 
-import { AvatarCropDialog } from "./AvatarCropDialog";
-import { JsonSchemaForm, type JsonSchema } from "./JsonSchemaForm";
+import { AvatarCropDialog } from "./AvatarEditor";
+import { JsonSchemaForm, type JsonSchema } from "./SchemaForm";
 import { ProviderLogo as ProviderBrandLogo } from "./ProviderLogo";
 import { StartupGate } from "./StartupGate";
 import { formatAllowanceRefillAt, remainingAllowancePercent } from "./allowance";
@@ -75,11 +75,11 @@ import {
 import type { AccountOverview, AssetImportJob, AssetImportState, AssetIssue, AssetQualificationEvidence, AssetQualificationJob, AssetQualificationState, AssetSourceAdapter, AssetVersionEntry, Bootstrap, ConnectorCredentialReference, DailyModelUsage, ManagedPlanId, ModelEntry, Page, PluginDetail, PluginEntry, PluginGovernancePolicy, PluginMarketplaceCatalog, PluginMarketplaceSource, PluginPanel, StorageMaintenanceReport, TaskThread } from "./types";
 
 function BrandMark({ size = 34 }: { size?: number }) {
-  return <img className="brand-mark" src="/brand/dronedream-agent-mark.png" width={size} height={size} alt="" />;
+  return <img className="brand-mark" src="/brand/mark.png" width={size} height={size} alt="" />;
 }
 
 function BrandLockup() {
-  return <img className="brand-lockup" src="/brand/dronedream-agent-lockup.png" alt="DroneDream · AGENT" />;
+  return <img className="brand-lockup" src="/brand/lockup.png" alt="DroneDream · AGENT" />;
 }
 
 function MissionCloudIcon() {
@@ -92,7 +92,7 @@ function MissionCloudIcon() {
         </feComponentTransfer>
       </filter>
     </defs>
-    <image href="/ui/autonomy-cloud-mission-source.png" width="1536" height="1024" filter="url(#mission-cloud-black-to-alpha)" />
+    <image href="/ui/cloud-mission.png" width="1536" height="1024" filter="url(#mission-cloud-black-to-alpha)" />
   </svg>;
 }
 

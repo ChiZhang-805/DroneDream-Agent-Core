@@ -10,9 +10,9 @@ from dronedream_plugin_sdk.protocol import encode_json
 
 from ..contracts import NormalizedPilotControl
 from ..hashing import sha256_json
-from ..local_policy_training import LocalPolicyObservation, LocalPolicyTrainingSample
-from ..pilot_control_mapping import action_risk_features
+from ..pilot_mapping import action_risk_features
 from ..plugin_files import check_plain_plugin_path
+from ..policy_training import LocalPolicyObservation, LocalPolicyTrainingSample
 from .dagger import ProposedActionRisk, TeacherCorrection
 from .evidence_files import (
     MAX_TRAINING_DATASET_BYTES,
@@ -49,8 +49,12 @@ def write_rows(path, rows):
                 row = row.model_dump(mode="json")
             if type(row) is not dict:
                 raise ValueError("TRAINING_DATASET_ROW_NOT_OBJECT")
-            data = encode_json(training_json_value(row), limit=MAX_TRAINING_ROW_BYTES - 1,
-                               node_limit=1_000_000).encode("utf-8") + b"\n"
+            data = (
+                encode_json(
+                    training_json_value(row), limit=MAX_TRAINING_ROW_BYTES - 1, node_limit=1_000_000
+                ).encode("utf-8")
+                + b"\n"
+            )
             total += len(data)
             if total > MAX_TRAINING_DATASET_BYTES:
                 raise ValueError("TRAINING_DATASET_SIZE_LIMIT_EXCEEDED")
@@ -89,8 +93,9 @@ def training_history(visits, behavior_samples, *, episode_groups):
         group = split.group_sha256
         samples = [*visit.observation.prior_observations, visit.observation.sample]
         if type(visit) is not StreamControlVisit:
-            samples.extend([
-                *visit.step.observation.prior_observations, visit.step.observation.sample])
+            samples.extend(
+                [*visit.step.observation.prior_observations, visit.step.observation.sample]
+            )
         # Streaming imitation has no counterfactual next-state/reward field.
         for sample in samples:
             evidence = sample.temporal_evidence
@@ -116,9 +121,12 @@ def training_history(visits, behavior_samples, *, episode_groups):
         )
     # The actor history is an observation-only schema, even if a collector
     # supplied a training-sample subclass. Never serialize its supervision.
-    history = [LocalPolicyObservation.model_validate({
-        name: getattr(observations[key], name) for name in LocalPolicyObservation.model_fields
-    }) for key in sorted(observations)]
+    history = [
+        LocalPolicyObservation.model_validate(
+            {name: getattr(observations[key], name) for name in LocalPolicyObservation.model_fields}
+        )
+        for key in sorted(observations)
+    ]
     return history, groups
 
 
@@ -133,7 +141,8 @@ def training_history(visits, behavior_samples, *, episode_groups):
 #   hashes：各逻辑文件实际写入字节的摘要。
 def write_training_artifacts(output, visits, result, *, episode_groups):
     history, groups = training_history(
-        visits, result.behavior_samples, episode_groups=episode_groups)
+        visits, result.behavior_samples, episode_groups=episode_groups
+    )
     hashes = {}
     for name, rows in (
         ("behavior-corrections", result.behavior_samples),
@@ -189,32 +198,51 @@ def load_dagger_training_artifacts(root, *, expected_visual_input=None):
     expected = receipt.get("file_sha256")
     # 原生采集入口同时保存原始访问；独立离线标注入口只有五项训练产物。
     # 只接纳这一项明确的附属来源并一起核验，不能简单过滤掉所有未知清单项。
-    if (receipt.get("purpose") == "grounded-native-stream-annotation"
-            and type(expected) is dict and "student-visits" in expected):
+    if (
+        receipt.get("purpose") == "grounded-native-stream-annotation"
+        and type(expected) is dict
+        and "student-visits" in expected
+    ):
         files["student-visits"] = "student-visits.jsonl"
-    contents = read_evidence_dataset(root, files, expected,
-                                     error_prefix="DAGGER_DATASET_CONTENT_CHANGED")
+    contents = read_evidence_dataset(
+        root, files, expected, error_prefix="DAGGER_DATASET_CONTENT_CHANGED"
+    )
     if "student-visits" in contents:
         # 此文件仅保留采集原貌，不作为教师标签或奖励转移输入。
         visits = decode_evidence_rows(contents["student-visits"])
-        if (not visits or type(receipt.get("student_steps")) is not int
-                or len(visits) != receipt["student_steps"]
-                or any(row.get("not_a_reward_transition") is not True for row in visits)):
+        if (
+            not visits
+            or type(receipt.get("student_steps")) is not int
+            or len(visits) != receipt["student_steps"]
+            or any(row.get("not_a_reward_transition") is not True for row in visits)
+        ):
             raise ValueError("DAGGER_DATASET_STUDENT_VISIT_INVENTORY_INVALID")
-    labels = [LocalPolicyTrainingSample.model_validate(row)
-              for row in decode_evidence_rows(contents["behavior-corrections"])]
-    history = [LocalPolicyObservation.model_validate(row)
-               for row in decode_evidence_rows(contents["training-observations"])]
-    risks = [LocalPolicyTrainingSample.model_validate(row)
-             for row in decode_evidence_rows(contents["proposed-action-risk"])]
+    labels = [
+        LocalPolicyTrainingSample.model_validate(row)
+        for row in decode_evidence_rows(contents["behavior-corrections"])
+    ]
+    history = [
+        LocalPolicyObservation.model_validate(row)
+        for row in decode_evidence_rows(contents["training-observations"])
+    ]
+    risks = [
+        LocalPolicyTrainingSample.model_validate(row)
+        for row in decode_evidence_rows(contents["proposed-action-risk"])
+    ]
     group_rows = decode_evidence_rows(contents["stream-groups"])
     if len(group_rows) != 1:
         raise ValueError("DAGGER_DATASET_GROUP_MANIFEST_AMBIGUOUS")
     groups = MissionGroupManifest.model_validate(group_rows[0])
     records = decode_evidence_rows(contents["correction-records"])
-    if not labels or not history or len(records) != len(labels) or any(
-        row.get("evidence_kind") != "px4-gazebo" or row.get("annotation_mode") != "after-quiescence"
-        for row in records
+    if (
+        not labels
+        or not history
+        or len(records) != len(labels)
+        or any(
+            row.get("evidence_kind") != "px4-gazebo"
+            or row.get("annotation_mode") != "after-quiescence"
+            for row in records
+        )
     ):
         raise ValueError("DAGGER_DATASET_CORRECTION_RECORDS_INVALID")
     _validate_record_labels(records, labels, risks)
@@ -239,25 +267,44 @@ def _validate_record_labels(records, labels, risks):
         identity = row["episode_id"], row["sequence"]
         proposal = PilotAction.model_validate(row["student_proposal"])
         correction = TeacherCorrection.model_validate(row["teacher_correction"])
-        if (identity in identities or row.get("teacher_selected") is not False
-                or correction.observation_sha256 != row.get("observation_sha256")
-                or label.target_action_index != MODES.index(correction.action.mode) + 8
-                or label.target_pilot_control != correction.action.axes
-                or label.risk_target != correction.verified_action_risk
-                or label.risk_proposed_control):
+        if (
+            identity in identities
+            or row.get("teacher_selected") is not False
+            or correction.observation_sha256 != row.get("observation_sha256")
+            or label.target_action_index != MODES.index(correction.action.mode) + 8
+            or label.target_pilot_control != correction.action.axes
+            or label.risk_target != correction.verified_action_risk
+            or label.risk_proposed_control
+        ):
             raise ValueError("DAGGER_DATASET_CORRECTION_LABEL_MISMATCH")
         identities.add(identity)
         if row.get("proposed_action_risk") is None:
             continue
         risk = ProposedActionRisk.model_validate(row["proposed_action_risk"])
-        if (proposal.mode != "pilot-control" or label.pilot_control_limits is None
-                or risk.observation_sha256 != correction.observation_sha256
-                or risk.proposed_action_sha256 != sha256_json(proposal)):
+        if (
+            proposal.mode != "pilot-control"
+            or label.pilot_control_limits is None
+            or risk.observation_sha256 != correction.observation_sha256
+            or risk.proposed_action_sha256 != sha256_json(proposal)
+        ):
             raise ValueError("DAGGER_DATASET_ACTION_RISK_BINDING_MISMATCH")
-        features = action_risk_features(NormalizedPilotControl(
-            **dict(zip(("forward_axis", "right_axis", "up_axis", "yaw_axis"),
-                       proposal.axes, strict=True))), label.pilot_control_limits, harness_scale=1.)
-        expected_risks.append(label.model_copy(update={
-            "risk_target": risk.risk, "risk_proposed_control": list(features)}))
+        features = action_risk_features(
+            NormalizedPilotControl(
+                **dict(
+                    zip(
+                        ("forward_axis", "right_axis", "up_axis", "yaw_axis"),
+                        proposal.axes,
+                        strict=True,
+                    )
+                )
+            ),
+            label.pilot_control_limits,
+            harness_scale=1.0,
+        )
+        expected_risks.append(
+            label.model_copy(
+                update={"risk_target": risk.risk, "risk_proposed_control": list(features)}
+            )
+        )
     if risks != expected_risks:
         raise ValueError("DAGGER_DATASET_ACTION_RISK_LABEL_MISMATCH")

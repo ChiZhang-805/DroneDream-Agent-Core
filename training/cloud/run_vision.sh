@@ -14,8 +14,8 @@ dataset_sha="${6:?separately saved dataset assembly receipt sha256}"
 resume_flag="${7:-}"
 test -z "$resume_flag" || test "$resume_flag" = "resume"
 py="$environment_root/venv/bin/python"
-"$py" -I -B "$bundle_root/scripts/verify_training_bundle.py" --bundle "$bundle_root" --sha256 "$manifest_sha" --check-installed
-"$py" -B "$bundle_root/scripts/verify_vision_dataset.py" --dataset "$dataset_root" --sha256 "$dataset_sha"
+"$py" -I -B "$bundle_root/scripts/verify_bundle.py" --bundle "$bundle_root" --sha256 "$manifest_sha" --check-installed
+"$py" -B "$bundle_root/scripts/verify_vision.py" --dataset "$dataset_root" --sha256 "$dataset_sha"
 run_root="$("$py" -I -c 'from pathlib import Path; import sys; p=Path(sys.argv[1]).resolve(); roots=[Path(v) for v in sys.argv[2:]]; assert all(p!=r and r not in p.parents and p not in r.parents for r in roots); print(p)' "$run_root" "$bundle_root" "$dataset_root" "$environment_root")"
 export PYTHONDONTWRITEBYTECODE=1
 export CUDA_VISIBLE_DEVICES=0
@@ -25,10 +25,10 @@ export TORCH_HOME="$environment_root/torch-cache"
 args=()
 if test "$resume_flag" = "resume"; then args+=(--resume); fi
 mkdir -p -- "$run_root"
-"$py" "$bundle_root/scripts/preflight_vision_data.py" \
+"$py" "$bundle_root/scripts/preflight_vision.py" \
   --training-root "$dataset_root/training" --validation-root "$dataset_root/validation" \
   --test-root "$dataset_root/test" --receipt "$run_root/data-preflight-$(date +%s%N).json"
-"$py" "$bundle_root/scripts/train_local_vision.py" \
+"$py" "$bundle_root/scripts/train_vision.py" \
   --training-root "$dataset_root/training" --training-data "$dataset_root/training/samples.jsonl" \
   --validation-root "$dataset_root/validation" --validation-data "$dataset_root/validation/samples.jsonl" \
   --device cuda --batch-size 16 --epoch-count 30 --freeze-backbone-epochs 2 \

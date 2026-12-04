@@ -14,9 +14,9 @@ from dronedream_agent_core.assets import (
     resolve_map_entity,
 )
 from dronedream_agent_core.contracts import MapAsset
+from dronedream_agent_core.control_files import read_runtime_object
 from dronedream_agent_core.navigation_readiness import _semantic
 from dronedream_agent_core.orchestrator import _intent_map_catalog_view
-from dronedream_agent_core.runtime_control_io import read_runtime_object
 from dronedream_plugin_sdk.protocol import MAX_JSON_NODES
 
 
@@ -34,7 +34,7 @@ def test_source_bound_planar_landmark_is_context_not_flight_target(tmp_path):
     raw["entities"].append(
         {
             "entity_id": "cafeteria",
-            "aliases": ["食堂"],
+            "aliases": ["食堂", "外卖取餐点"],
             "semantic": "landmark",
             "position_m": [30.0, 6.245],
             "source_pointer": "/roads/facility_anchors/cafeteria",
@@ -50,7 +50,29 @@ def test_source_bound_planar_landmark_is_context_not_flight_target(tmp_path):
     assert "position_m" not in landmark.model_dump()
     view = _intent_map_catalog_view(catalog)
     assert view["non_actionable_planar_landmarks"][0]["entity_id"] == "cafeteria"
+    assert view["non_actionable_planar_landmarks"][0][
+        "registered_entities_with_matching_alias"
+    ] == ["takeout-pickup-pad"]
     assert all(entity["entity_id"] != "cafeteria" for entity in view["entities"])
+
+    raw["roads"]["facility_anchors"]["annex"] = [35.0, 9.0]
+    raw["entities"].append(
+        {
+            "entity_id": "annex",
+            "aliases": ["食堂", "附楼食堂"],
+            "semantic": "landmark",
+            "position_m": [35.0, 9.0],
+            "source_pointer": "/roads/facility_anchors/annex",
+        }
+    )
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    view = _intent_map_catalog_view(load_map_catalog(path), request_message="附楼食堂")
+    matches = {
+        p["entity_id"]: p["registered_entities_with_matching_alias"]
+        for p in view["non_actionable_planar_landmarks"]
+    }
+    assert matches["annex"] == []
+    assert matches["cafeteria"] == ["takeout-pickup-pad"]
 
 
 # 功能：

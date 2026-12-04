@@ -7,7 +7,7 @@ import onnxruntime as ort
 import pytest
 import torch
 from test_causal_policy import samples
-from test_offline_flight_learning import UnitEnvironment
+from test_flight_learning import UnitEnvironment
 
 from dronedream_agent_core.causal_control import CONTROL_HISTORY_WIDTH
 from dronedream_agent_core.training.causal_policy import (

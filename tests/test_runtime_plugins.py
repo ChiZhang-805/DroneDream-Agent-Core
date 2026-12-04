@@ -15,7 +15,7 @@ from dronedream_agent_core.runtime_plugins import (
     require_plugin_acceptance,
     validate_runtime_model_output,
 )
-from dronedream_agent_plugins.native_runtime_plugins import _watchdog
+from dronedream_agent_plugins.native_runtime import _watchdog
 
 
 # 功能：

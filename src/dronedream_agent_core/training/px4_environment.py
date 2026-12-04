@@ -23,15 +23,15 @@ from pydantic import Field, model_validator
 
 from dronedream_plugin_sdk.protocol import decode_json
 
+from ..camera_profile import validate_camera_profile_choice
 from ..contracts import StrictModel, Vector3, VehicleAsset
 from ..control_timing import TRAINING_DISPATCH_RESERVE_MS as LOCAL_DISPATCH_RESERVE_MS
+from ..expert_routing import NavigationExpertRole
 from ..hashing import sha256_json
-from ..local_expert_harness import NavigationExpertRole
-from ..local_policy_training import LocalPolicyObservation
+from ..phase_observer import RuntimePhaseObserver
 from ..plugin_files import check_plain_plugin_path, hash_plugin_file, read_plugin_file
+from ..policy_training import LocalPolicyObservation
 from ..runtime_phase import ENDING_PHASES, phase_context
-from ..runtime_phase_observer import RuntimePhaseObserver
-from ..simulation_camera_profile import validate_camera_profile_choice
 from .capture_archive import MAXIMUM_ARCHIVE_BYTES, PackedNativeTransition, pack_native_transition
 from .evidence_files import MAX_TRAINING_ROW_BYTES, read_evidence_object
 from .evidence_publication import write_evidence_object as _write_new
@@ -73,9 +73,12 @@ ASSET_FIELDS = ("route", "semantic", "world_sdf", "vehicle_sdf", "vehicle", "con
 # A prediction of preparation time never substitutes for final admission.
 TRAINING_REPLY_PREPARATION_RESERVE_MS = 50
 # 仅旧请求可丢弃并等待新帧；超长租约、身份不符和损坏内容必须继续上抛。
-EXPIRED_POLICY_REQUESTS = frozenset({
-    'TRAINING_POLICY_INPUT_EXPIRED', 'TRAINING_POLICY_REQUEST_EXPIRED_OR_REPLAYED',
-})
+EXPIRED_POLICY_REQUESTS = frozenset(
+    {
+        "TRAINING_POLICY_INPUT_EXPIRED",
+        "TRAINING_POLICY_REQUEST_EXPIRED_OR_REPLAYED",
+    }
+)
 
 
 # 功能：
@@ -85,13 +88,14 @@ EXPIRED_POLICY_REQUESTS = frozenset({
 # 输出：
 #   None：来源配置可用于后续校验，否则抛出明确错误。
 def require_visual_control_source(config) -> None:
-    runtime = getattr(config, 'native_camera_clock_runtime', None)
+    runtime = getattr(config, "native_camera_clock_runtime", None)
     if runtime is not None:
-        from ..simulation_camera_clock import validate_native_camera_clock
+        from ..camera_clock import validate_native_camera_clock
 
         # 地图融合也消费原生源钟；不能等到子进程创建后才发现源/二进制版本不一致。
-        validate_native_camera_clock(Path(runtime),
-            source_root=Path(__file__).resolve().parents[3]/'native/camera_clock')
+        validate_native_camera_clock(
+            Path(runtime), source_root=Path(__file__).resolve().parents[3] / "native/camera_clock"
+        )
     if (
         (config.visual_encoder is not None or config.visual_package is not None)
         and config.render_replica_runtime is None
@@ -121,7 +125,7 @@ class Px4TrainingConfig(StrictModel):
     episode_steps: int = Field(default=256, ge=2, le=10000)
     # 显式流式回合从首帧采用流式准入，避免必须先收到首帧才能选择模式的循环依赖。
     # 仅省去预测准备余量；准备完成后的真实截止时间和派发安全余量不变。
-    initial_collection_mode: Literal['stream-imitation', 'reward-step'] | None = None
+    initial_collection_mode: Literal["stream-imitation", "reward-step"] | None = None
     startup_timeout_seconds: float = Field(default=240, ge=30, le=600)
     quiesce_timeout_seconds: float = Field(default=180, ge=30, le=300)
     visual_package: Path | None = None
@@ -161,13 +165,19 @@ class Px4TrainingConfig(StrictModel):
         ):
             raise ValueError("PX4_STAGE_COLLECTION_REQUIRES_EXPLICIT_UNIQUE_STREAM_ROLES")
         if self.native_camera_clock_runtime is not None and (
-                self.render_replica_runtime is not None or self.native_sensor_runtime is None):
-            raise ValueError('native camera clock requires exclusive native sensor runtime')
+            self.render_replica_runtime is not None or self.native_sensor_runtime is None
+        ):
+            raise ValueError("native camera clock requires exclusive native sensor runtime")
         if self.experimental_map_fusion and (
-                self.native_sensor_runtime is None or self.simulation_camera_profile != 'responsive-control'
-                or self.native_camera_clock_runtime is None or self.render_replica_runtime is not None
-                or not self.record_multimodal_training_dataset):
-            raise ValueError('map fusion collection requires native responsive camera and raw media')
+            self.native_sensor_runtime is None
+            or self.simulation_camera_profile != "responsive-control"
+            or self.native_camera_clock_runtime is None
+            or self.render_replica_runtime is not None
+            or not self.record_multimodal_training_dataset
+        ):
+            raise ValueError(
+                "map fusion collection requires native responsive camera and raw media"
+            )
         if (self.visual_encoder is None) != (self.visual_input_contract is None):
             raise ValueError("standalone visual encoder requires its input contract")
         if self.visual_package is not None and self.visual_encoder is not None:
@@ -175,10 +185,13 @@ class Px4TrainingConfig(StrictModel):
         validate_camera_profile_choice(
             self.simulation_camera_profile, self.camera_source_model_sha256
         )
-        if (self.simulation_camera_profile != 'native'
-                and self.visual_package is None and self.visual_encoder is None
-                and not self.experimental_map_fusion):
-            raise ValueError('non-native camera profile requires explicit visual training input')
+        if (
+            self.simulation_camera_profile != "native"
+            and self.visual_package is None
+            and self.visual_encoder is None
+            and not self.experimental_map_fusion
+        ):
+            raise ValueError("non-native camera profile requires explicit visual training input")
         if self.render_replica_runtime is not None and (
             (self.visual_package is None and self.visual_encoder is None)
             or self.simulation_camera_profile == "native"
@@ -281,11 +294,7 @@ class Px4GazeboTrainingEnvironment:
                 setattr(config, name, path)
         if config.mission_id in config.held_out_missions:
             raise ValueError("TRAINING_HELD_OUT_MISSION_FORBIDDEN")
-        current_runner = (
-            Path(__file__).resolve().parents[3]
-            / "scripts"
-            / "run_school_map_depth_qualification.py"
-        )
+        current_runner = Path(__file__).resolve().parents[3] / "scripts" / "qualify_depth.py"
         if config.runner.resolve() != current_runner or not current_runner.is_file():
             raise ValueError("PX4_TRAINING_REQUIRES_NATIVE_MISSION_RUNNER")
         contents = _validated_asset_bytes(config, error_prefix="PX4_TRAINING_ASSET_CHANGED:")
@@ -314,11 +323,13 @@ class Px4GazeboTrainingEnvironment:
                 config.maximum_enu_m,
             ),
         )
-        self.visual = (FrozenVisualEncoder.from_artifact(
-                           config.visual_encoder, config.visual_input_contract)
-                       if config.visual_encoder else
-                       FrozenVisualEncoder(config.visual_package)
-                       if config.visual_package else None)
+        self.visual = (
+            FrozenVisualEncoder.from_artifact(config.visual_encoder, config.visual_input_contract)
+            if config.visual_encoder
+            else FrozenVisualEncoder(config.visual_package)
+            if config.visual_package
+            else None
+        )
         self._policy_sha256: str | None = None
         self._process = self._exchange = self._monitor = self._log = None
         self._transition_writer = None
@@ -441,9 +452,9 @@ class Px4GazeboTrainingEnvironment:
         if self.config.batch_static_world_visuals:
             args.append("--batch-static-world-visuals")
         if self.config.experimental_map_fusion:
-            args.append('--experimental-map-fusion')
+            args.append("--experimental-map-fusion")
         if self.config.bounded_hybrid_control:
-            args.append('--bounded-hybrid-control')
+            args.append("--bounded-hybrid-control")
         if self.config.preflight_render_warmup:
             args.append("--preflight-render-warmup")
         if self.config.preflight_depth_warmup:
@@ -502,8 +513,9 @@ class Px4GazeboTrainingEnvironment:
         self._log = (self.episode_path / "runner.log").open("xb")
         child_env = os.environ.copy()
         if self.config.native_camera_clock_runtime is not None:
-            child_env['DRONEDREAM_NATIVE_CAMERA_CLOCK_RUNTIME'] = str(
-                self.config.native_camera_clock_runtime)
+            child_env["DRONEDREAM_NATIVE_CAMERA_CLOCK_RUNTIME"] = str(
+                self.config.native_camera_clock_runtime
+            )
         child_env["PYTHONPATH"] = (
             str(Path(__file__).resolve().parents[2]) + os.pathsep + child_env.get("PYTHONPATH", "")
         )
@@ -720,17 +732,19 @@ class Px4GazeboTrainingEnvironment:
         if prior is not None:
             if current.stream_id == prior.stream_id:
                 if current.sample_sha256 == prior.sample_sha256:
-                    raise ValueError('PX4_TRAINING_OBSERVATION_SAMPLE_REDATED')
+                    raise ValueError("PX4_TRAINING_OBSERVATION_SAMPLE_REDATED")
                 delta = current.observed_at_unix_ms - prior.observed_at_unix_ms
                 if delta == 0:
-                    if (current.history_slot_revision > prior.history_slot_revision
-                            and current.reset_history == prior.reset_history):
+                    if (
+                        current.history_slot_revision > prior.history_slot_revision
+                        and current.reset_history == prior.reset_history
+                    ):
                         self._source_history[-1] = owned
                         return
-                    raise ValueError('PX4_TRAINING_OBSERVATION_SAME_TIME_CONFLICT')
+                    raise ValueError("PX4_TRAINING_OBSERVATION_SAME_TIME_CONFLICT")
                 if delta < 0 and not current.reset_history:
                     self._source_history.clear()
-                    raise ValueError('PX4_TRAINING_OBSERVATION_CLOCK_REGRESSED')
+                    raise ValueError("PX4_TRAINING_OBSERVATION_CLOCK_REGRESSED")
             if (
                 current.stream_id != prior.stream_id
                 or current.reset_history
@@ -828,17 +842,18 @@ class Px4GazeboTrainingEnvironment:
     def current_control_context(self):
         snapshot = self.current_navigation_snapshot()
         application = self._receipt_monitor.latest_before(
-            snapshot['control_reference_observed_at_unix_ms'])
+            snapshot["control_reference_observed_at_unix_ms"]
+        )
         return snapshot, application
 
     # 功能：只复制当前已接纳的导航输入，不同步扫描执行账本；适用于结果稍后归档的阶段教师。
     # 输入：活跃采集环境；输出：独立快照副本，身份/生命周期校验与完整上下文入口一致。
     def current_navigation_snapshot(self):
         if self._pending is None or self._observation is None or self._quiesced or self._closed:
-            raise RuntimeError('PX4_TRAINING_CONTEXT_REQUIRES_LIVE_OBSERVATION')
-        snapshot = self._pending['snapshot']
-        if snapshot['snapshot_sha256'] != self._observation.sample.source_snapshot_sha256:
-            raise ValueError('PX4_TRAINING_CONTEXT_IDENTITY_MISMATCH')
+            raise RuntimeError("PX4_TRAINING_CONTEXT_REQUIRES_LIVE_OBSERVATION")
+        snapshot = self._pending["snapshot"]
+        if snapshot["snapshot_sha256"] != self._observation.sample.source_snapshot_sha256:
+            raise ValueError("PX4_TRAINING_CONTEXT_IDENTITY_MISMATCH")
         return detach_evidence(snapshot)
 
     # 功能：
@@ -849,11 +864,11 @@ class Px4GazeboTrainingEnvironment:
     #   position：与当前观测身份一致、有限且独立持有的三维位置。
     def current_position_m(self):
         if self._pending is None or self._observation is None or self._quiesced or self._closed:
-            raise RuntimeError('PX4_TRAINING_CONTEXT_REQUIRES_LIVE_OBSERVATION')
-        snapshot = self._pending['snapshot']
-        if snapshot['snapshot_sha256'] != self._observation.sample.source_snapshot_sha256:
-            raise ValueError('PX4_TRAINING_CONTEXT_IDENTITY_MISMATCH')
-        position = Vector3.model_validate(snapshot['current_position_m']).model_copy(deep=True)
+            raise RuntimeError("PX4_TRAINING_CONTEXT_REQUIRES_LIVE_OBSERVATION")
+        snapshot = self._pending["snapshot"]
+        if snapshot["snapshot_sha256"] != self._observation.sample.source_snapshot_sha256:
+            raise ValueError("PX4_TRAINING_CONTEXT_IDENTITY_MISMATCH")
+        position = Vector3.model_validate(snapshot["current_position_m"]).model_copy(deep=True)
         return position
 
     # 功能：
@@ -1049,10 +1064,12 @@ class Px4GazeboTrainingEnvironment:
             }
         )
         self._sequence += 1
-        return {"call_id": "model-" + sha256_json(proposal)[:24],
-                "capture_sha256": packed.sha256,
-                "source_snapshot_sha256": request["snapshot"]["snapshot_sha256"],
-                "application_not_yet_asserted": True}
+        return {
+            "call_id": "model-" + sha256_json(proposal)[:24],
+            "capture_sha256": packed.sha256,
+            "source_snapshot_sha256": request["snapshot"]["snapshot_sha256"],
+            "application_not_yet_asserted": True,
+        }
 
     # 功能：把独立仿真见证单独交给标签记录器，不合并到策略观测或控制上下文。
     # 输入：UNIX毫秒起止时刻，窗口不超过2秒且不得跨回合；输出：原始连续见证副本。
@@ -1060,8 +1077,11 @@ class Px4GazeboTrainingEnvironment:
     def label_witness_window(self, start_ms: int, end_ms: int):
         if self._monitor is None or self._quiesced or self._closed:
             raise RuntimeError("PX4_LABEL_WITNESS_REQUIRES_ACTIVE_EPISODE")
-        if (type(start_ms) is not int or type(end_ms) is not int
-                or not 0 < end_ms-start_ms <= 2000):
+        if (
+            type(start_ms) is not int
+            or type(end_ms) is not int
+            or not 0 < end_ms - start_ms <= 2000
+        ):
             raise ValueError("PX4_LABEL_WITNESS_WINDOW_INVALID")
         return self._monitor.window(start_ms, end_ms)
 

@@ -298,6 +298,7 @@ class IndoorNavigationCycleReceipt(StrictModel):
         "request-new-scan",
         "abort",
         "not-invoked",
+        "superseded",
     ]
     model_call_id: str | None = None
     selected_candidate_id: str | None = None
@@ -2240,12 +2241,24 @@ class RuntimeReplacementTrack(StrictModel):
         return self
 
 
+class CompletionObservationAssessment(StrictModel):
+    """A model's interpretation of one supplied capture, not a new physical fact."""
+
+    step_id: str = Field(min_length=1, max_length=200)
+    record_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    image_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    status: Literal["sufficient", "insufficient", "uncertain"]
+    findings: str = Field(min_length=1, max_length=1200)
+    limitations: str = Field(max_length=1200)
+
+
 class CompletionAssessment(StrictModel):
     schema_version: Literal["dronedream.completion-assessment.v1"] = (
         "dronedream.completion-assessment.v1"
     )
     accepted: bool
     issue_codes: list[str] = Field(default_factory=list, max_length=32)
+    observations: list[CompletionObservationAssessment] = Field(default_factory=list, max_length=8)
 
 
 class ConversationEvent(StrictModel):
@@ -2975,6 +2988,38 @@ class Px4GazeboRunEvidence(StrictModel):
     artifacts: Px4GazeboArtifactBindings
 
 
+class CompletionObservationSummary(StrictModel):
+    """What capture evidence was supplied, independent of the model's interpretation."""
+
+    capture_action_count: int = Field(ge=0)
+    supplied_capture_count: int = Field(ge=0, le=8)
+    image_count: int = Field(ge=0, le=8)
+    issue_codes: list[str] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="after")
+    def validate_counts(self) -> CompletionObservationSummary:
+        if (not self.image_count <= self.supplied_capture_count <= self.capture_action_count
+                or bool(self.image_count) != bool(self.supplied_capture_count)):
+            raise ValueError("observation image and capture counts contradict")
+        return self
+
+
+class MissionOutcome(StrictModel):
+    """Keep execution evidence distinct from confirmation of the user's goal."""
+
+    execution_requirements_met: bool
+    goal_status: Literal["verified", "unconfirmed"]
+    model_review: Literal["accepted", "rejected", "unavailable"]
+
+    @model_validator(mode="after")
+    def validate_goal_confirmation(self) -> MissionOutcome:
+        if self.goal_status == "verified" and (
+            not self.execution_requirements_met or self.model_review != "accepted"
+        ):
+            raise ValueError("goal confirmation requires execution evidence and accepted review")
+        return self
+
+
 class SimulationWorkflowResult(StrictModel):
     schema_version: Literal["dronedream.simulation-workflow-result.v1"] = (
         "dronedream.simulation-workflow-result.v1"
@@ -2985,8 +3030,30 @@ class SimulationWorkflowResult(StrictModel):
     runtime_evidence: Px4GazeboRunEvidence
     completion_assessment: CompletionAssessment
     completion_model_call: ModelCallRecord
+    # Legacy receipts stay readable; absent outcomes are not retroactively inferred.
+    mission_outcome: MissionOutcome | None = None
+    observation_input_summary: CompletionObservationSummary | None = None
     checkpoint_decisions: list[RuntimeCheckpointDecision] = Field(default_factory=list)
     runtime_action_receipts: list[RuntimeActionExecutionReceipt] = Field(default_factory=list)
     runtime_interruption_decisions: list[RuntimeInterruptionDecision] = Field(default_factory=list)
     plugin_hook_receipts: list[PluginHookReceipt] = Field(default_factory=list)
     workflow_evidence_chain_head: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def validate_mission_outcome(self) -> SimulationWorkflowResult:
+        summary = self.observation_input_summary
+        if summary is not None and self.status == "verified" and (
+            summary.supplied_capture_count != summary.capture_action_count
+            or "INFLIGHT_OBSERVATION_UNCONFIRMED" in summary.issue_codes
+            or len(self.completion_assessment.observations) != summary.capture_action_count
+            or any(item.status != "sufficient" for item in self.completion_assessment.observations)
+        ):
+            raise ValueError("verified workflow lacks complete observation review")
+        if self.mission_outcome is not None:
+            verified = self.mission_outcome.goal_status == "verified"
+            if (verified != (self.status == "verified")
+                    or verified != self.completion_assessment.accepted
+                    or (self.mission_outcome.execution_requirements_met
+                        and self.runtime_evidence.status != "verified")):
+                raise ValueError("workflow status contradicts its mission outcome")
+        return self

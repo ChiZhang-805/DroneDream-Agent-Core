@@ -20,8 +20,8 @@ from dronedream_agent_core.orchestrator import (
     _discard_unsupported_metric_edge_history_gate,
     _normalize_plan_critique,
 )
-from dronedream_agent_plugins import route_alternative_plugins
-from dronedream_agent_plugins.route_alternative_plugins import (
+from dronedream_agent_plugins import route_alternatives as route_alternative_plugins
+from dronedream_agent_plugins.route_alternatives import (
     _planning_clearance_requirement_m,
     plugin_definitions,
 )

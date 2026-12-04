@@ -92,6 +92,11 @@ reach the generic Harness or PX4 track tool.
 
 ## Changing a contract
 
+All public contracts share `schemas/schema.json`. `schemas/index.json` records
+each contract's JSON pointer and the bundle's SHA-256. Select the pointer in that
+bundle when validating a particular contract; the bundle root is a definitions
+container. Model names and wire schema versions are independent of filenames.
+
 1. Update the Pydantic model in `contracts.py`.
 2. Update every producer and consumer in the same change.
 3. Run `python scripts/export_schemas.py`.

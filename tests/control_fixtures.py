@@ -1,18 +1,18 @@
 """Synthetic contract fixtures, never flight qualification or training evidence."""
 
-from dronedream_agent_core.control_feature_contract import (
+from dronedream_agent_core.feature_contract import (
     DYNAMIC_TARGET_FEATURE_COUNT,
     GEOMETRY_FEATURE_COUNT,
     encoder_contract_sha256,
 )
-from dronedream_agent_core.local_policy_quality import (
-    LocalPolicyTrainingMetrics,
-    summarize_pilot_axes,
-)
-from dronedream_agent_core.realtime_feature_encoders import (
+from dronedream_agent_core.feature_encoders import (
     RealtimeFeatureEncoding,
     RealtimeFeatureSnapshot,
     fuse_realtime_features,
+)
+from dronedream_agent_core.policy_quality import (
+    LocalPolicyTrainingMetrics,
+    summarize_pilot_axes,
 )
 
 

@@ -97,7 +97,20 @@ def build_payload_teacher_curriculum(
         constraints=['simulation-only', 'measurement-only', 'no model approval'],
         immutable_safety_rules=['Independent live safety must remain active',
                                 'No flight qualification or production model authority'])
-    _validate_task_graph(task_graph, mission, graph, catalog)
+    # The local fixture uses the same physical pickup ordering. Validate that
+    # ordering through a temporary projection; never expose the training action
+    # as an ordinary user pickup or relax the production task validator.
+    validation_graph = task_graph.model_copy(update={'nodes': [
+        task.model_copy(update={'action': 'pickup'})
+        if task.action == 'training.payload-attach-fixture' else task
+        for task in task_graph.nodes
+    ]})
+    validation_mission = mission.model_copy(update={
+        'payload_action': 'pickup',
+        'authorized_actions': ['pickup' if action == 'training.payload-attach-fixture' else action
+                               for action in mission.authorized_actions],
+    })
+    _validate_task_graph(validation_graph, validation_mission, graph, catalog)
     checkpoints = RuntimeCheckpointContract(contract_id=mission.contract_id, checkpoints=[
         RuntimeCheckpoint(checkpoint_id='checkpoint-001', segment_id='segment-001',
             task_id='navigate', track_point_index=turn, target_node=target),

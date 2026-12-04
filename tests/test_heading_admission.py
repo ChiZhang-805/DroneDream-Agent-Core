@@ -6,8 +6,8 @@ import pytest
 from test_heading_availability import live_snapshot
 
 from dronedream_agent_core.hashing import sha256_json
-from dronedream_agent_core.local_policy_port import compile_local_policy_features
-from dronedream_agent_core.local_policy_training import LocalPolicyTrainingSample
+from dronedream_agent_core.policy_port import compile_local_policy_features
+from dronedream_agent_core.policy_training import LocalPolicyTrainingSample
 from dronedream_agent_core.training.heading_admission import read_heading_admission_inputs
 
 

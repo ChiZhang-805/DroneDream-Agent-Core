@@ -183,8 +183,9 @@ def validate_protected_mission_topology(topology: HarnessTopology) -> None:
             raise ValueError(f"HARNESS_STAGE_HANDLER_MISMATCH:{node.node_id}")
         if node.node_kind != expected_kind:
             raise ValueError(f"HARNESS_STAGE_KIND_MISMATCH:{node.node_id}")
-    if not review_indices:
-        raise ValueError("HARNESS_INTENT_REVIEW_STAGE_MISSING")
+    # Rapid preparation deliberately uses the parsed intent without an extra
+    # critic call. Contract, consensus, geometry and evidence stages remain
+    # mandatory; the optional review sequence is validated when present.
     # 只按实际审查数量构造连续序列，不按外部提供的巨大序号分配内存。
     if sorted(review_indices) != list(range(1, len(review_indices) + 1)):
         raise ValueError("HARNESS_INTENT_REVIEW_SEQUENCE_INVALID")

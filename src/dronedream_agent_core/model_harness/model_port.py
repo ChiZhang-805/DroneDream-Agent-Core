@@ -53,6 +53,7 @@ class ModelInvocationError(RuntimeError):
     #   attempts_used：已经消耗的物理调用次数，必须为正整数。
     #   reason_code：有长度上限的大写机器原因码。
     #   diagnostic_metrics：可选的非负有限计时指标。
+    #   model_call_record：可选已完成调用回执，仅用于留证，不恢复失效结果的控制权。
     # 输出：
     #   None：不返回业务数据。
     def __init__(
@@ -62,6 +63,7 @@ class ModelInvocationError(RuntimeError):
         attempts_used: int,
         reason_code: str = "MODEL_INVOCATION_FAILED",
         diagnostic_metrics: dict[str, float] | None = None,
+        model_call_record: ModelCallRecord | None = None,
     ) -> None:
         super().__init__(message)
         if type(attempts_used) is not int or attempts_used < 1:
@@ -78,6 +80,7 @@ class ModelInvocationError(RuntimeError):
             raise ValueError("reason_code must be a bounded uppercase machine code")
         self.attempts_used = attempts_used
         self.reason_code = reason_code
+        self.model_call_record = model_call_record
         metrics = dict(diagnostic_metrics or {})
         if len(metrics) > 16 or any(
             not isinstance(key, str)
@@ -146,6 +149,18 @@ class ProviderSettings:
     api_style: Literal["responses", "chat-completions"]
     supports_image_input: bool = False
 
+    # 功能：读取当前连接显式传入的图像能力，缺省时保留独立 CLI 的原有配置。
+    # 输入：prefix 为供应商环境变量前缀；default 为未传入声明时的能力。
+    # 输出：严格布尔能力；非法声明拒绝加载，不能把非空字符串当作支持。
+    @staticmethod
+    def _image_input_from_env(prefix: str, *, default: bool = False) -> bool:
+        value = os.getenv(f"{prefix}_SUPPORTS_IMAGE_INPUT")
+        if value is None:
+            return default
+        if value not in {"true", "false"}:
+            raise ModelConfigurationError(f"{prefix}_SUPPORTS_IMAGE_INPUT is invalid")
+        return value == "true"
+
     # 功能：
     #   读取明确配置的模型与协议；兼容某种协议不等于该模型具备视觉能力。
     # 输入：
@@ -165,7 +180,9 @@ class ProviderSettings:
                 api_key_env="OPENAI_API_KEY",
                 base_url=os.getenv("OPENAI_BASE_URL") or None,
                 api_style=api_style,
-                supports_image_input=model in {"gpt-4.1", "gpt-5.1", "gpt-5.4"},
+                supports_image_input=cls._image_input_from_env(
+                    "OPENAI", default=model in {"gpt-4.1", "gpt-5.1", "gpt-5.4"}
+                ),
             )
             return settings
         if name == "deepseek":
@@ -176,7 +193,7 @@ class ProviderSettings:
                 base_url=(os.getenv("DEEPSEEK_BASE_URL") or "").strip()
                 or "https://api.deepseek.com",
                 api_style="chat-completions",
-                supports_image_input=False,
+                supports_image_input=cls._image_input_from_env("DEEPSEEK"),
             )
             return settings
         if name == "kimi":
@@ -186,7 +203,7 @@ class ProviderSettings:
                 api_key_env="KIMI_API_KEY",
                 base_url=(os.getenv("KIMI_BASE_URL") or "").strip() or "https://api.moonshot.ai/v1",
                 api_style="chat-completions",
-                supports_image_input=False,
+                supports_image_input=cls._image_input_from_env("KIMI"),
             )
             return settings
         prefix = re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_") or "CUSTOM"
@@ -202,7 +219,7 @@ class ProviderSettings:
             api_key_env=f"{prefix}_API_KEY",
             base_url=base_url,
             api_style=api_style,
-            supports_image_input=False,
+            supports_image_input=cls._image_input_from_env(prefix),
         )
         return settings
 
@@ -688,6 +705,7 @@ class StructuredModelPort:
                         "MODEL_TRANSPORT_RETIRED",
                         attempts_used=attempt,
                         reason_code="MODEL_TRANSPORT_RETIRED",
+                        model_call_record=record,
                     )
                 if context_id and response_id and self.settings.api_style == "responses":
                     self._previous_response_by_context[context_id] = response_id
@@ -1083,6 +1101,7 @@ class FailoverStructuredModelPort:
                     "MODEL_TRANSPORT_RETIRED",
                     attempts_used=attempts,
                     reason_code="MODEL_TRANSPORT_RETIRED",
+                    model_call_record=getattr(result, "record", None),
                 )
             if active_index == 1 and self._active_index == active_index:
                 if self._fallback_successes_remaining > 1:
