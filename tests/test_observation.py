@@ -62,8 +62,14 @@ def _fixture(tmp_path, monkeypatch, verdicts, *, can_turn=True, safety_rejects=F
         return setpoint
 
     def capture(_parameters, *, minimum_sample_monotonic_seconds):
-        now, unix_ms = time.monotonic(), int(time.time() * 1000)
-        assert now >= minimum_sample_monotonic_seconds
+        # A new frame must follow the settled view even on a coarse Windows clock.
+        deadline = time.perf_counter() + 1.
+        now = time.monotonic()
+        while now <= minimum_sample_monotonic_seconds:
+            assert time.perf_counter() < deadline, "capture clock did not advance"
+            time.sleep(.001)
+            now = time.monotonic()
+        unix_ms = int(time.time() * 1000)
         output = deepcopy(template)
         current = record.model_dump(mode="json")
         current.update(recorded_at_unix_ms=unix_ms,
@@ -117,7 +123,13 @@ def _fixture(tmp_path, monkeypatch, verdicts, *, can_turn=True, safety_rejects=F
     return executor, args, calls, commands, sources, closes
 
 
-def test_model_turns_then_reviews_new_settled_frame_and_accepts(tmp_path, monkeypatch):
+@pytest.mark.parametrize("coarse_clock", [False, True])
+def test_model_turns_then_reviews_new_settled_frame_and_accepts(
+    tmp_path, monkeypatch, coarse_clock,
+):
+    if coarse_clock:
+        monotonic = time.monotonic
+        monkeypatch.setattr(time, "monotonic", lambda: int(monotonic() * 64) / 64)
     executor, args, calls, commands, sources, closes = _fixture(
         tmp_path, monkeypatch, ["reobserve", "accept"])
     output, interruption = asyncio.run(executor._await_runtime_action_while_holding(**args))

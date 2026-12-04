@@ -181,9 +181,9 @@ def test_partial_profile_transition_blocks_freeze_and_can_recover(service, monke
     with monkeypatch.context() as patch:
         if fault == "plugin":
             patch.setattr(
-                service.plugin_manager,
-                "apply_profile",
-                Mock(side_effect=RuntimeError("plugin failure")),
+                service.plugin_manager.apply_profile,
+                "side_effect",
+                RuntimeError("plugin failure"),
             )
         else:
             patch.setattr(service, "_save_index", Mock(side_effect=OSError("index failure")))

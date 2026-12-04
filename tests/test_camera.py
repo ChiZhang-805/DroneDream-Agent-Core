@@ -79,10 +79,13 @@ def _output(executor, step):
     return result
 
 
-def test_capture_rejects_prior_frame_and_preserves_pose(tmp_path, monkeypatch):
+@pytest.mark.parametrize("minimum_source", [10.0, 10.1])
+def test_capture_rejects_prior_frame_and_preserves_pose(tmp_path, monkeypatch, minimum_source):
     executor, step, _ = _capture(tmp_path, monkeypatch)
     assert executor._verified_simulation_onboard_rgb_capture(step.parameters,
-        now_unix_ms=10100, minimum_sample_monotonic_seconds=10.1) is None
+        now_unix_ms=10100, minimum_sample_monotonic_seconds=minimum_source) is None
+    assert executor._verified_simulation_onboard_rgb_capture(step.parameters,
+        now_unix_ms=10100, minimum_sample_monotonic_seconds=9.9) is not None
     result = _output(executor, step)
     assert rgb_capture_success_evidence(result, step_sha256=sha256_json(step),
         started_at_unix_ms=9900, completed_at_unix_ms=10200) == step.required_success_evidence

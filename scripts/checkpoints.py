@@ -3174,7 +3174,7 @@ def _verified_simulation_onboard_rgb_capture(
             raise RuntimeError("simulation onboard RGB record hash is invalid")
         if (
             minimum_sample_monotonic_seconds is not None
-            and record.rgb_sample_monotonic_seconds < minimum_sample_monotonic_seconds
+            and record.rgb_sample_monotonic_seconds <= minimum_sample_monotonic_seconds
         ):
             return None
         observed_at = int(time.time() * 1_000) if now_unix_ms is None else now_unix_ms
