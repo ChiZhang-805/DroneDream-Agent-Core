@@ -75,11 +75,13 @@ def verify_stage_label(row, document):
                 raise ValueError("DECISION_STAGE_PROSPECTIVE_SELECTION_REQUIRED")
             verify_command_goal(command, state, target, selection["snapshot"])
             first_model = first_model or selection
-        elif actual["transport"] == "position-velocity-ned":
+        elif (
+            actual["transport"] == "position-velocity-ned"
+            and actual.get("measured_hold_anchor") is None
+        ):
             # 未授权模型期间，执行器锁定PX4实测NED位置，而不是把地图ENU命令直接转轴。
             # 实际锚点在ControlApplicationRecord入口核对；旧回执缺来源时不能补造该字段。
-            if actual.get("measured_hold_anchor") is None:
-                raise ValueError("DECISION_STAGE_MEASURED_HOLD_ANCHOR_REQUIRED")
+            raise ValueError("DECISION_STAGE_MEASURED_HOLD_ANCHOR_REQUIRED")
     if first_model is None or decision_digest(first_model["state"]) != digest:
         raise ValueError("DECISION_STAGE_INITIAL_STATE_MISMATCH")
     observations = [

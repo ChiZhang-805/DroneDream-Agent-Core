@@ -6267,24 +6267,23 @@ def run_px4_gazebo_track(
                             primitive_name=minimum_name,
                             clearance_m=minimum,
                             phase=phase,
-                        ):
-                            if abort_reason is None:
-                                abort_reason = "LIVE_STATIC_COLLISION"
-                                live_safety_event = {
-                                    "schema_version": "dronedream.live-safety-event.v1",
-                                    "reason": abort_reason,
-                                    "elapsed_s": elapsed_s,
-                                    "vehicle_collision_center_world_enu_m": {
-                                        "east_m": center[0],
-                                        "north_m": center[1],
-                                        "up_m": center[2],
-                                    },
-                                    "clearance_m": minimum,
-                                    "collision_primitive": minimum_name,
-                                    "route_deviation_m": route_deviation,
-                                    "runtime_phase": phase,
-                                }
-                                _write_json(run_dir / "live-safety-event.json", live_safety_event)
+                        ) and abort_reason is None:
+                            abort_reason = "LIVE_STATIC_COLLISION"
+                            live_safety_event = {
+                                "schema_version": "dronedream.live-safety-event.v1",
+                                "reason": abort_reason,
+                                "elapsed_s": elapsed_s,
+                                "vehicle_collision_center_world_enu_m": {
+                                    "east_m": center[0],
+                                    "north_m": center[1],
+                                    "up_m": center[2],
+                                },
+                                "clearance_m": minimum,
+                                "collision_primitive": minimum_name,
+                                "route_deviation_m": route_deviation,
+                                "runtime_phase": phase,
+                            }
+                            _write_json(run_dir / "live-safety-event.json", live_safety_event)
                     else:
                         static_collision_confirmation.clear()
                     # Route error is evidence for the closed-loop recovery
